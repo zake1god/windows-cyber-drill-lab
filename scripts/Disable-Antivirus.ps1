@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-Removes the Windows Server Defender Antivirus feature for a persistent lab checkpoint.
+Disables Defender real-time protection on Windows client, or removes its feature on Windows Server.
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param([ValidateNotNullOrEmpty()][string]$SnapshotReference = 'operator-managed-pre-drill-checkpoint')

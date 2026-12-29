@@ -1,8 +1,8 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-Removes Windows Server Defender Antivirus, disables all firewall profiles,
-and disables administrator UAC consent prompts for a lab checkpoint.
+Disables all firewall profiles and administrator UAC consent prompts.
+Windows client uses Defender real-time-only changes; Windows Server removes its antivirus feature.
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param([ValidateNotNullOrEmpty()][string]$SnapshotReference = 'operator-managed-pre-drill-checkpoint')

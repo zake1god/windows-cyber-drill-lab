@@ -18,7 +18,7 @@ Microsoft documents Defender [5001 and 5007](https://learn.microsoft.com/en-us/d
 
 The toolkit inspects channels and emits markers. It does not enable audit policies, install Sysmon, enroll agents, create WEF subscriptions, or modify collection services. Configure these through the lab's normal management process. This keeps telemetry settings available throughout Apply and Restore.
 
-The All and Antivirus profiles remove the Windows Server Defender Antivirus feature. Its subsequent antivirus detections and associated protection are therefore unavailable. An XDR agent is not explicitly uninstalled, but engine-dependent capabilities can be lost. Recheck agent health, events, and collector delivery after reboot. Microsoft's [compatibility guidance](https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-compatibility#how-microsoft-defender-antivirus-affects-defender-for-endpoint-functionality) describes antivirus dependencies. Firewall-only and real-time-only exercises produce different telemetry from full feature removal.
+On Windows Server, All and Antivirus remove the Defender Antivirus feature. Its subsequent antivirus detections and associated protection are therefore unavailable. An XDR agent is not explicitly uninstalled, but engine-dependent capabilities can be lost. Recheck agent health, events, and collector delivery after reboot. Microsoft's [compatibility guidance](https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-compatibility#how-microsoft-defender-antivirus-affects-defender-for-endpoint-functionality) describes antivirus dependencies. Windows client All/Antivirus use real-time-only changes and produce different telemetry from full feature removal.
 
 ## Winlogbeat
 

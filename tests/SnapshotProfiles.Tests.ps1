@@ -7,6 +7,7 @@ InModuleScope WindowsCyberDrill {
             $script:ProfileDirectory = Join-Path $TestDrive ([guid]::NewGuid().ToString())
             New-Item -ItemType Directory $script:ProfileDirectory | Out-Null
             $script:ProfileState = @{
+                'DefenderRealtime/Local' = [pscustomobject]@{ Disabled = $false; EffectiveEnabled = $true }
                 'Firewall/Domain' = [pscustomobject]@{ Enabled = 'True'; EffectiveEnabled = 'True' }
                 'Firewall/Private' = [pscustomobject]@{ Enabled = 'True'; EffectiveEnabled = 'True' }
                 'Firewall/Public' = [pscustomobject]@{ Enabled = 'True'; EffectiveEnabled = 'True' }
@@ -15,6 +16,7 @@ InModuleScope WindowsCyberDrill {
             $script:FeatureState = [pscustomobject]@{ Installed = $true; InstallState = 'Installed'; ServiceRunning = $true }
             $script:BootId = 'boot-before'
             Mock Assert-DrillAdministrator {}
+            Mock Get-DrillPlatformKind { 'Server' }
             Mock Assert-DrillFullAntivirusPlatform {}
             Mock Assert-DrillPreflight {}
             Mock Get-DrillMachineId { 'profile-machine-id' }
@@ -52,9 +54,9 @@ InModuleScope WindowsCyberDrill {
             Should -Invoke Remove-DrillServerAntivirus -Times 0 -Exactly
         }
 
-        It 'rejects an unsupported All target before changing firewall or UAC' {
-            Mock Assert-DrillFullAntivirusPlatform { throw 'Windows 10/11 is unsupported for full removal' }
-            { Invoke-DrillDisableProfile -Profile All } | Should -Throw '*Windows 10/11*'
+        It 'rejects an unidentified platform before changing firewall or UAC' {
+            Mock Get-DrillPlatformKind { throw 'Platform cannot be identified' }
+            { Invoke-DrillDisableProfile -Profile All } | Should -Throw '*cannot be identified*'
             Should -Invoke Set-DrillControl -Times 0 -Exactly
             Should -Invoke Initialize-DrillStateDirectory -Times 0 -Exactly
         }
@@ -165,6 +167,59 @@ InModuleScope WindowsCyberDrill {
             (Test-DrillCheckpoint).Profile | Should -Be 'Firewall'
             Should -Invoke Assert-DrillFullAntivirusPlatform -Times 0 -Exactly
             Should -Invoke Remove-DrillServerAntivirus -Times 0 -Exactly
+        }
+
+        It 'applies all five client settings without using server feature removal' {
+            Mock Get-DrillPlatformKind { 'Client' }
+            $result = Invoke-DrillDisableProfile -Profile All -WarningAction SilentlyContinue
+            $result.Status | Should -Be 'AppliedRealtimeOnly'
+            $result.PersistentAntivirusDisabled | Should -BeFalse
+            $script:ProfileState['DefenderRealtime/Local'].Disabled | Should -BeTrue
+            $script:ProfileState['Firewall/Public'].Enabled | Should -Be 'False'
+            $script:ProfileState['UacAdminPrompt/Local'].Value | Should -Be 0
+            Should -Invoke Set-DrillControl -Times 5 -Exactly
+            Should -Invoke Assert-DrillFullAntivirusPlatform -Times 0 -Exactly
+            Should -Invoke Remove-DrillServerAntivirus -Times 0 -Exactly
+        }
+
+        It 'applies only Defender real-time settings for client Antivirus' {
+            Mock Get-DrillPlatformKind { 'Client' }
+            Invoke-DrillDisableProfile -Profile Antivirus -WarningAction SilentlyContinue
+            Should -Invoke Set-DrillControl -Times 1 -Exactly -ParameterFilter { $Entry.Kind -eq 'DefenderRealtime' }
+            Should -Invoke Set-DrillControl -Times 0 -Exactly -ParameterFilter { $Entry.Kind -ne 'DefenderRealtime' }
+        }
+
+        It 'blocks client All before changing settings when preflight fails' {
+            Mock Get-DrillPlatformKind { 'Client' }
+            Mock Assert-DrillPreflight { throw 'Tamper Protection is enabled' }
+            { Invoke-DrillDisableProfile -Profile All -WarningAction SilentlyContinue } | Should -Throw '*Tamper Protection*'
+            Should -Invoke Set-DrillControl -Times 0 -Exactly
+        }
+
+        It 'restores a client All profile using its recorded baseline' {
+            Mock Get-DrillPlatformKind { 'Client' }
+            Invoke-DrillDisableProfile -Profile All -WarningAction SilentlyContinue
+            (Invoke-DrillConfiguration -Mode Restore).Status | Should -Be 'Restored'
+            $script:ProfileState['DefenderRealtime/Local'].Disabled | Should -BeFalse
+            $script:ProfileState['Firewall/Public'].Enabled | Should -Be 'True'
+            $script:ProfileState['UacAdminPrompt/Local'].Value | Should -Be 5
+        }
+
+        It 'verifies client settings without certifying persistent antivirus disablement' {
+            Mock Get-DrillPlatformKind { 'Client' }
+            Invoke-DrillDisableProfile -Profile All -WarningAction SilentlyContinue
+            $result = Test-DrillCheckpoint -WarningAction SilentlyContinue
+            $result.Status | Should -Be 'VerifiedRealtimeOnly'
+            $result.CurrentStateVerified | Should -BeTrue
+            $result.ReadyForCheckpoint | Should -BeFalse
+            $result.PersistentAntivirusDisabled | Should -BeFalse
+        }
+
+        It 'detects client Defender reactivation during checkpoint verification' {
+            Mock Get-DrillPlatformKind { 'Client' }
+            Invoke-DrillDisableProfile -Profile Antivirus -WarningAction SilentlyContinue
+            $script:ProfileState['DefenderRealtime/Local'] = [pscustomobject]@{ Disabled = $true; EffectiveEnabled = $true }
+            { Test-DrillCheckpoint } | Should -Throw '*DefenderRealtime*'
         }
     }
 

@@ -352,6 +352,16 @@ function Get-DrillBootId {
     (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToUniversalTime().ToString('o')
 }
 
+function Get-DrillPlatformKind {
+    $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+    switch ($os.ProductType) {
+        1 { return 'Client' }
+        2 { return 'Server' }
+        3 { return 'Server' }
+        default { throw 'The Windows platform could not be identified.' }
+    }
+}
+
 function Assert-DrillFullAntivirusPlatform {
     $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
     if ($os.ProductType -eq 1) {
@@ -411,7 +421,7 @@ function Invoke-DrillDisableProfile {
         [Parameter(Mandatory)][ValidateSet('All', 'Firewall', 'Antivirus')][string]$Profile,
         [ValidateNotNullOrEmpty()][string]$SnapshotReference = 'operator-managed-pre-drill-checkpoint'
     )
-    $description = if ($Profile -eq 'Firewall') { 'Disable Domain, Private, and Public firewall profiles' } else { "Apply persistent $Profile snapshot profile; remove the Windows Server Defender Antivirus feature" }
+    $description = if ($Profile -eq 'Firewall') { 'Disable Domain, Private, and Public firewall profiles' } else { "Apply $Profile controls: real-time-only Defender changes on Windows client, feature removal on Windows Server" }
     if (-not $PSCmdlet.ShouldProcess($env:COMPUTERNAME, $description)) { return }
     if ($Profile -eq 'Firewall') {
         # The existing reversible transaction handles all three firewall profiles.
@@ -421,7 +431,19 @@ function Invoke-DrillDisableProfile {
         return
     }
     Assert-DrillAdministrator
-    # Check the platform before All changes the firewall or UAC.
+    if ((Get-DrillPlatformKind) -eq 'Client') {
+        Write-Warning 'Windows client antivirus mode is RealtimeOnly. Windows or policy can re-enable it; persistent full antivirus disablement is not provided.'
+        $clientControls = @('DefenderRealtime')
+        if ($Profile -eq 'All') { $clientControls += @('Firewall', 'UacAdminPrompt') }
+        $result = Invoke-DrillConfiguration -Mode Apply -Controls $clientControls -FirewallProfiles Domain,Private,Public `
+            -LabMachineName $env:COMPUTERNAME -SnapshotReference $SnapshotReference -Confirm:$false
+        return [pscustomobject]@{
+            RunId = $result.RunId; Profile = $Profile; Status = 'AppliedRealtimeOnly'
+            AntivirusMode = 'RealtimeOnly'; PersistentAntivirusDisabled = $false
+            RestartRequired = $false; ReadyForCheckpoint = $false; StateDirectory = $result.StateDirectory
+        }
+    }
+    # Server feature removal is a distinct capability from client real-time changes.
     Assert-DrillFullAntivirusPlatform
     $controls = if ($Profile -eq 'All') { @('Firewall', 'UacAdminPrompt') } else { @() }
     Assert-DrillPreflight -Controls $controls
@@ -484,6 +506,7 @@ function Invoke-DrillDisableProfile {
         [pscustomobject]@{
             RunId = $snapshot.RunId; Profile = $Profile
             Status = $(if ($before.Installed) { 'RestartRequired' } else { 'VerificationRequired' })
+            AntivirusMode = 'ServerFeatureRemoval'; PersistentAntivirusDisabled = $false
             RestartRequired = $before.Installed; ReadyForCheckpoint = $false; StateDirectory = $directory
         }
     } finally { if ($null -ne $lock) { $lock.Dispose() } }
@@ -495,6 +518,8 @@ function Test-DrillCheckpoint {
     Assert-DrillAdministrator
     $directory = Get-DrillStateDirectory
     $profilePath = Join-Path $directory 'snapshot-profile.json'
+    $realtimeOnly = $false
+    $antivirusRemoved = $false
     if (Test-Path -LiteralPath $profilePath) {
         $snapshot = Get-Content -LiteralPath $profilePath -Raw | ConvertFrom-Json
         Assert-DrillPersistentSnapshot -Snapshot $snapshot
@@ -511,15 +536,26 @@ function Test-DrillCheckpoint {
             throw 'Defender Antivirus is still installed, running, or pending removal. The checkpoint is not ready.'
         }
         $profile = $snapshot.Profile
+        $antivirusRemoved = $true
         $expectedEntries = @(New-DrillPlan -Controls $(if ($profile -eq 'All') { @('Firewall', 'UacAdminPrompt') } else { @() }) -FirewallProfiles Domain,Private,Public)
     } else {
         $snapshot = Get-Content -LiteralPath (Join-Path $directory 'active.json') -Raw | ConvertFrom-Json
         Assert-DrillSnapshot -Snapshot $snapshot
-        if (@($snapshot.Entries | Where-Object Kind -ne 'Firewall').Count -or @($snapshot.Entries).Count -ne 3) {
-            throw 'Checkpoint verification requires one of the All, Firewall, or Antivirus profiles.'
+        if (@($snapshot.Entries | Where-Object Kind -eq 'DefenderRealtime').Count) {
+            $realtimeOnly = $true
+            $profile = if (@($snapshot.Entries).Count -eq 1) { 'Antivirus' } else { 'All' }
+            $controls = @('DefenderRealtime')
+            if ($profile -eq 'All') { $controls += @('Firewall', 'UacAdminPrompt') }
+            $expectedEntries = @(New-DrillPlan -Controls $controls -FirewallProfiles Domain,Private,Public)
+        } else {
+            $profile = 'Firewall'
+            $expectedEntries = @(New-DrillPlan -Controls Firewall -FirewallProfiles Domain,Private,Public)
         }
-        $profile = 'Firewall'
-        $expectedEntries = @(New-DrillPlan -Controls Firewall -FirewallProfiles Domain,Private,Public)
+        $expectedIds = @($expectedEntries | ForEach-Object { "$($_.Kind)/$($_.Name)" })
+        $actualIds = @($snapshot.Entries | ForEach-Object { "$($_.Kind)/$($_.Name)" })
+        if (@(Compare-Object -ReferenceObject $expectedIds -DifferenceObject $actualIds).Count) {
+            throw 'Checkpoint verification requires the complete All, Firewall, or Antivirus profile.'
+        }
     }
     # Reconstruct expected profile targets rather than trusting targets in saved JSON.
     foreach ($entry in $expectedEntries) {
@@ -527,9 +563,15 @@ function Test-DrillCheckpoint {
             throw "Checkpoint verification failed for $($entry.Kind)/$($entry.Name)."
         }
     }
+    if ($realtimeOnly) {
+        Write-Warning 'Current real-time protection state is verified. A persistent antivirus-disabled checkpoint cannot be certified from this control.'
+    }
     [pscustomobject]@{
-        RunId = $snapshot.RunId; Profile = $profile; Status = 'ReadyForCheckpoint'
-        ReadyForCheckpoint = $true; VerifiedUtc = [DateTime]::UtcNow.ToString('o'); IngestionVerified = $false
+        RunId = $snapshot.RunId; Profile = $profile
+        Status = $(if ($realtimeOnly) { 'VerifiedRealtimeOnly' } else { 'ReadyForCheckpoint' })
+        CurrentStateVerified = $true; ReadyForCheckpoint = (-not $realtimeOnly)
+        PersistentAntivirusDisabled = $antivirusRemoved
+        VerifiedUtc = [DateTime]::UtcNow.ToString('o'); IngestionVerified = $false
     }
 }
 
