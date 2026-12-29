@@ -83,6 +83,7 @@ function Get-ConsoleMenuText {
  [2] Disable Defender real-time     - Windows 10/11 and Windows Server
  [3] Disable Windows Firewall       - Domain, Private, and Public
  [4] Restore all recorded changes   - Recover the saved baseline
+ [5] Disable App & browser controls - Supported settings + manual review
 
  [S] Check current status
  [H] Help and platform support
@@ -165,6 +166,11 @@ function Assert-ConsoleState {
     if ($State.FeaturePhase -notin @('None', 'RemovalRequested', 'InstallRequested', 'Verified')) { throw 'Invalid feature recovery phase.' }
     $tamper = $State.PSObject.Properties['TamperBefore']
     if ($null -ne $tamper -and $null -ne $tamper.Value -and $tamper.Value -isnot [bool]) { throw 'Invalid Tamper Protection baseline.' }
+    $appBrowser = $State.PSObject.Properties['AppBrowserEntries']
+    if ($null -ne $appBrowser) { Assert-AppBrowserEntries -Entries @($appBrowser.Value) }
+    $appBoot = $State.PSObject.Properties['AppBrowserRestartBoot']
+    if ($null -ne $appBoot -and $null -ne $appBoot.Value -and
+        ($appBoot.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($appBoot.Value) -or $appBoot.Value.Length -gt 128)) { throw 'Invalid App & browser boot identity.' }
     if ($null -ne $State.FeatureBefore) {
         if ($State.FeatureBefore.Installed -isnot [bool] -or $State.FeatureBefore.ServiceRunning -isnot [bool]) { throw 'Invalid feature baseline.' }
     } elseif ($State.FeaturePhase -ne 'None') { throw 'Feature recovery metadata has no baseline.' }
@@ -183,6 +189,8 @@ function Read-ConsoleState {
         $state = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
         Assert-ConsoleState -State $state
         if ($null -eq $state.PSObject.Properties['TamperBefore']) { $state | Add-Member -NotePropertyName TamperBefore -NotePropertyValue $null }
+        if ($null -eq $state.PSObject.Properties['AppBrowserEntries']) { $state | Add-Member -NotePropertyName AppBrowserEntries -NotePropertyValue @() }
+        if ($null -eq $state.PSObject.Properties['AppBrowserRestartBoot']) { $state | Add-Member -NotePropertyName AppBrowserRestartBoot -NotePropertyValue $null }
         return $state
     }
     $state = [pscustomobject]@{
@@ -190,6 +198,7 @@ function Read-ConsoleState {
         Computer = $env:COMPUTERNAME; MachineId = Get-DrillMachineId
         CreatedUtc = [DateTime]::UtcNow.ToString('o'); Entries = @()
         FeatureBefore = $null; FeaturePhase = 'None'; FeatureBoot = $null; LegacyFiles = @(); TamperBefore = $null
+        AppBrowserEntries = @(); AppBrowserRestartBoot = $null
     }
     $oldActive = Join-Path $Directory 'active.json'
     $oldProfile = Join-Path $Directory 'snapshot-profile.json'
@@ -253,6 +262,22 @@ function Restore-ConsoleState {
         try { Restore-DrillEntries -Entries @($State.Entries | Where-Object Kind -eq 'DefenderRealtime') }
         catch { $errors += $_.Exception.Message }
     }
+    if (@($State.AppBrowserEntries).Count) {
+        try {
+            $mitigationChange = $false
+            foreach ($entry in @($State.AppBrowserEntries | Where-Object Id -like 'Exploit.*')) {
+                try {
+                    if (-not (Test-AppBrowserValue -Definition (Get-AppBrowserDefinition -Id $entry.Id) -Expected $entry.Before)) { $mitigationChange = $true }
+                } catch { $mitigationChange = $true }
+            }
+            if ($mitigationChange) {
+                $State.AppBrowserRestartBoot = Get-DrillBootId
+                Save-ConsoleState -Directory $Directory -State $State
+            }
+            Restore-AppBrowserEntries -Entries @($State.AppBrowserEntries)
+        } catch { $errors += $_.Exception.Message }
+        if ($State.AppBrowserRestartBoot -and $State.AppBrowserRestartBoot -eq (Get-DrillBootId)) { $reboot = $true }
+    }
     # Restore Tamper Protection last so it does not block pending Defender recovery.
     if (-not $errors.Count -and -not $reboot -and $null -ne $State.TamperBefore) {
         try { Set-ConsoleTamperProtection -Enabled $State.TamperBefore }
@@ -277,7 +302,7 @@ function Restore-ConsoleState {
 
 function Invoke-ConsoleAction {
     [CmdletBinding(SupportsShouldProcess)]
-    param([Parameter(Mandatory)][ValidateSet('PrepareDefender', 'DisableDefender', 'DisableFirewall', 'Restore')][string]$Action)
+    param([Parameter(Mandatory)][ValidateSet('PrepareDefender', 'DisableDefender', 'DisableFirewall', 'DisableAppBrowser', 'Restore')][string]$Action)
     if (-not $PSCmdlet.ShouldProcess($env:COMPUTERNAME, $Action)) { return }
     Assert-DrillAdministrator
     $prepareTamper = $false
@@ -299,7 +324,7 @@ function Invoke-ConsoleAction {
     try {
         $lock = [IO.File]::Open((Join-Path $directory 'operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
         $state = Read-ConsoleState -Directory $directory
-        if ($Action -eq 'Restore' -and -not @($state.Entries).Count -and $null -eq $state.FeatureBefore -and $null -eq $state.TamperBefore) {
+        if ($Action -eq 'Restore' -and -not @($state.Entries).Count -and -not @($state.AppBrowserEntries).Count -and $null -eq $state.FeatureBefore -and $null -eq $state.TamperBefore) {
             return [pscustomobject]@{ Status = 'NoBaseline'; Detail = 'There are no recorded changes to restore. Manual or unrelated changes are not inferred.' }
         }
         if ($Action -eq 'Restore') {
@@ -312,6 +337,7 @@ function Invoke-ConsoleAction {
         if ($state.FeaturePhase -in @('RemovalRequested', 'InstallRequested') -and $state.FeatureBoot -eq (Get-DrillBootId)) {
             return [pscustomobject]@{ Status = 'RestartRequired'; Detail = 'Complete the pending feature change by restarting before another change.' }
         }
+        if ($Action -eq 'DisableAppBrowser') { return Invoke-AppBrowserConfiguration -Directory $directory -State $state }
         if ($prepareTamper) {
             if ($null -eq $state.TamperBefore) { $state.TamperBefore = $true }
             Save-ConsoleState -Directory $directory -State $state
@@ -365,6 +391,8 @@ function Show-ConsoleHelp {
     Write-Host '2: Prepare Tamper Protection when the supported mode permits it, then disable real-time protection. Windows or policy may re-enable it.'
     Write-Host '3: Disable all three firewall profiles. It does not depend on Tamper Protection.'
     Write-Host '4: Restore saved values, including recorded Tamper Protection and earlier toolkit baselines.'
+    Write-Host '5: Configure supported App & browser controls off and open the review page. Smart App Control and per-program exploit overrides require manual review.'
+    Write-Host 'App & browser policy readback does not verify runtime enforcement. Restart after system mitigation changes; option 4 restores recorded preferences.'
     Write-Host 'Recovery can reinstall a Server feature removed by an earlier version; reboot and select 4 again to finish.'
     Write-Host 'Restore manual Tamper Protection changes in the UI. Feature reinstall does not reconstruct antivirus history or unrecorded settings.'
     Write-Host 'Third-party antivirus products are not disabled or uninstalled by this tool.'
@@ -375,7 +403,7 @@ function Start-LabConsole {
     while ($true) {
         try { Clear-Host } catch { }
         Write-Host (Get-ConsoleMenuText -Status (Get-ConsoleStatus)) -ForegroundColor Cyan
-        $choice = (Read-Host 'Choose a menu option using your keyboard [1,2,3,4,S,H,0]').Trim().ToUpperInvariant()
+        $choice = (Read-Host 'Choose a menu option using your keyboard [1,2,3,4,5,S,H,0]').Trim().ToUpperInvariant()
         if ($choice -eq '0') { return }
         try {
             switch ($choice) {
@@ -383,9 +411,10 @@ function Start-LabConsole {
                 '2' { Invoke-ConsoleAction -Action DisableDefender | Format-List }
                 '3' { Invoke-ConsoleAction -Action DisableFirewall | Format-List }
                 '4' { Invoke-ConsoleAction -Action Restore | Format-List }
+                '5' { Show-AppBrowserAction }
                 'S' { Get-ConsoleStatus | Format-List }
                 'H' { Show-ConsoleHelp }
-                default { Write-Host 'Choose 1-4, S, H, or 0.' -ForegroundColor Yellow }
+                default { Write-Host 'Choose 1-5, S, H, or 0.' -ForegroundColor Yellow }
             }
         } catch { Write-Host $_.Exception.Message -ForegroundColor Yellow }
         if ($choice -ne '1') { Read-Host 'Press Enter to return to the menu' | Out-Null }

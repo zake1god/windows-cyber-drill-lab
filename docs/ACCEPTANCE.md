@@ -11,6 +11,10 @@ Copy this template into your private exercise evidence directory. Do not commit 
 | Tamper Protection preparation and manual/managed restoration result | |
 | Troubleshooting mode status, automatic preparation result, and expiry behavior | |
 | Selected controls and firewall profiles | |
+| App & browser option 5: configured settings and skipped reasons | |
+| App & browser option 5: Windows Security toggles and Edge policy acceptance | |
+| App & browser option 5: post-restart runtime checks for exercise applications | |
+| Manual Smart App Control, program-specific, and isolated browsing changes | |
 | Baseline audit result | |
 | Pre-drill MarkerId and collector arrival time | |
 | Apply RunId and verified effective state | |
@@ -22,6 +26,8 @@ Copy this template into your private exercise evidence directory. Do not commit 
 | Reversible Restore or pre-drill snapshot recovery result and subsequent audit | |
 | Console option 4: Server reinstall, subsequent reboot, and service verification | |
 | Console option 4: combined actions restored to original values | |
+| Console option 4: App & browser settings, same-user recovery, and post-restore reboot | |
+| Manual App & browser changes restored through UI/policy or VM snapshot | |
 | Post-drill MarkerId and collector arrival time | |
 | Snapshot reversion or rebuild result | |
 | Limitations, missing data, and follow-up | |

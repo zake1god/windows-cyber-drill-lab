@@ -220,7 +220,7 @@ InModuleScope DrillConsoleTests {
         }
 
         It 'makes no writes for preview actions' {
-            foreach ($action in @('PrepareDefender', 'DisableDefender', 'DisableFirewall', 'Restore')) {
+            foreach ($action in @('PrepareDefender', 'DisableDefender', 'DisableFirewall', 'DisableAppBrowser', 'Restore')) {
                 Invoke-ConsoleAction -Action $action -WhatIf
             }
             Should -Invoke Initialize-DrillStateDirectory -Times 0 -Exactly
@@ -354,12 +354,13 @@ InModuleScope DrillConsoleTests {
             Mock Invoke-ConsoleAction {}
         }
 
-        It 'shows four actions with no uninstall menu' {
+        It 'shows five actions including App and browser controls with no uninstall menu' {
             $text = Get-ConsoleMenuText -Status $script:DisplayState
-            foreach ($number in 1..4) { $text | Should -Match "\[$number\]" }
+            foreach ($number in 1..5) { $text | Should -Match "\[$number\]" }
             $text | Should -Match 'Tamper On'
             $text | Should -Match 'Disable Defender real-time'
-            $text | Should -Not -Match 'Uninstall|\[5\]'
+            $text | Should -Not -Match 'Uninstall'
+            $text | Should -Match 'App & browser'
         }
 
         It 'exits without making a configuration change' {
@@ -400,6 +401,21 @@ InModuleScope DrillConsoleTests {
             Start-LabConsole
             Should -Invoke Invoke-ConsoleAction -Times 1 -Exactly -ParameterFilter { $Action -eq 'DisableFirewall' }
             Should -Invoke Invoke-ConsoleAction -Times 1 -Exactly -ParameterFilter { $Action -eq 'Restore' }
+        }
+
+        It 'routes option five to App and browser configuration and opens its review page' {
+            $script:Answers = New-Object 'System.Collections.Generic.Queue[string]'
+            foreach ($answer in @('5', '', '0')) { $script:Answers.Enqueue($answer) }
+            Mock Read-Host { $script:Answers.Dequeue() }
+            Mock Invoke-ConsoleAction { [pscustomobject]@{ Status = 'ConfiguredReviewRequired'; Detail = 'Review required.' } }
+            Start-LabConsole
+            Should -Invoke Invoke-ConsoleAction -Times 1 -Exactly -ParameterFilter { $Action -eq 'DisableAppBrowser' }
+            Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter { $FilePath -eq 'windowsdefender://appbrowser' -and $WindowStyle -eq 'Normal' }
+        }
+
+        It 'does not open a review window when the App and browser action returns no result' {
+            Show-AppBrowserAction
+            Should -Invoke Start-Process -Times 0 -Exactly
         }
     }
 }

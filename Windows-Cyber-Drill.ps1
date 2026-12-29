@@ -2,7 +2,7 @@
 # Generated from the repository sources. This file runs independently.
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [ValidateSet('Menu', 'Status', 'Prepare', 'PrepareDefender', 'DisableDefender', 'DisableFirewall', 'Restore')]
+    [ValidateSet('Menu', 'Status', 'AppBrowserStatus', 'Prepare', 'PrepareDefender', 'DisableDefender', 'DisableFirewall', 'DisableAppBrowser', 'Restore')]
     [string]$Action = 'Menu',
     [switch]$NoRun
 )
@@ -591,6 +591,257 @@ function Test-DrillCheckpoint {
 
 
 
+# App & browser controls use fixed identifiers; saved state never supplies registry paths.
+function Get-AppBrowserDefinitions {
+    $system = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'
+    $edge = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
+    $phishing = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WTDS\Components'
+    @(
+        [pscustomobject]@{ Id = 'CheckAppsFiles'; Kind = 'Registry'; Path = $system; Name = 'EnableSmartScreen'; MinBuild = 15063; Policy = $true; User = $false }
+        [pscustomobject]@{ Id = 'EdgeSmartScreen'; Kind = 'Registry'; Path = $edge; Name = 'SmartScreenEnabled'; MinBuild = 15063; Policy = $true; User = $false }
+        [pscustomobject]@{ Id = 'EdgePuaDownloads'; Kind = 'Registry'; Path = $edge; Name = 'SmartScreenPuaEnabled'; MinBuild = 15063; Policy = $true; User = $false }
+        [pscustomobject]@{ Id = 'StoreAppSmartScreen'; Kind = 'Registry'; Path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppHost'; Name = 'EnableWebContentEvaluation'; MinBuild = 15063; Policy = $false; User = $true }
+        foreach ($name in @('ServiceEnabled', 'NotifyMalicious', 'NotifyPasswordReuse', 'NotifyUnsafeApp', 'CaptureThreatWindow')) {
+            [pscustomobject]@{ Id = "Phishing.$name"; Kind = 'Registry'; Path = $phishing; Name = $name; MinBuild = $(if ($name -eq 'CaptureThreatWindow') { 26100 } else { 22621 }); Policy = $true; User = $false }
+        }
+        [pscustomobject]@{ Id = 'PuaApps'; Kind = 'Pua'; MinBuild = 15063; Policy = $false; User = $false }
+        foreach ($mapping in @(
+            @('DEP', 'Dep', 'Enable'), @('SEHOP', 'Sehop', 'Enable'),
+            @('ForceRelocateImages', 'Aslr', 'ForceRelocateImages'), @('BottomUp', 'Aslr', 'BottomUp'),
+            @('HighEntropy', 'Aslr', 'HighEntropy'), @('CFG', 'Cfg', 'Enable'), @('TerminateOnError', 'Heap', 'TerminateOnError')
+        )) {
+            [pscustomobject]@{ Id = "Exploit.$($mapping[0])"; Kind = 'Mitigation'; Name = $mapping[0]; Group = $mapping[1]; Field = $mapping[2]; MinBuild = 16299; Policy = $false; User = $false }
+        }
+    )
+}
+
+function Get-AppBrowserDefinition {
+    param([string]$Id)
+    $match = @(Get-AppBrowserDefinitions | Where-Object Id -eq $Id)
+    if ($match.Count -ne 1) { throw "Unknown App & browser control: $Id" }
+    $match[0]
+}
+
+function Get-AppBrowserUserSid { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+
+function Get-AppBrowserPlatform {
+    $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+    $edition = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name EditionID -ErrorAction Stop).EditionID
+    [pscustomobject]@{ Client = ($os.ProductType -eq 1); Build = [int]$os.BuildNumber; PolicyEdition = ($edition -match '^(Professional|Enterprise|Education|IoTEnterprise)') }
+}
+
+function Read-AppBrowserValue {
+    param($Definition)
+    switch ($Definition.Kind) {
+        'Registry' {
+            $exists = $false; $value = $null
+            if (Test-Path -LiteralPath $Definition.Path -ErrorAction Stop) {
+                $key = Get-Item -LiteralPath $Definition.Path -ErrorAction Stop
+                $exists = $key.GetValueNames() -contains $Definition.Name
+                if ($exists) {
+                    if ($key.GetValueKind($Definition.Name).ToString() -ne 'DWord') { throw 'Expected a DWORD setting; no replacement is permitted.' }
+                    $rawValue = $key.GetValue($Definition.Name)
+                    if ($null -eq $rawValue) { throw 'The registry value changed during inspection. Retry the operation.' }
+                    $value = [int]$rawValue
+                    if ($value -notin @(0, 1)) { throw 'Unexpected policy value; inspect this setting manually.' }
+                }
+            }
+            return [pscustomobject]@{ Exists = $exists; Value = $value }
+        }
+        'Pua' {
+            $rawValue = (Get-MpPreference -ErrorAction Stop).PUAProtection
+            if ($null -eq $rawValue) { throw 'Defender PUA preference is unavailable.' }
+            $value = [int]$rawValue
+            if ($value -notin @(0, 1, 2)) { throw 'Unknown Defender PUA preference.' }
+            return [pscustomobject]@{ Value = $value }
+        }
+        'Mitigation' {
+            $mitigations = Get-ProcessMitigation -System -ErrorAction Stop
+            $value = [string]$mitigations.($Definition.Group).($Definition.Field)
+            if ($value -notin @('ON', 'OFF', 'NOTSET')) { throw 'The system mitigation value is unavailable or unsupported.' }
+            return [pscustomobject]@{ Value = $value }
+        }
+    }
+}
+
+function Set-AppBrowserValue {
+    param($Definition, $Value)
+    switch ($Definition.Kind) {
+        'Registry' {
+            if ($Value.Exists) {
+                if (-not (Test-Path -LiteralPath $Definition.Path)) { New-Item -Path $Definition.Path -Force -ErrorAction Stop | Out-Null }
+                New-ItemProperty -LiteralPath $Definition.Path -Name $Definition.Name -PropertyType DWord -Value $Value.Value -Force -ErrorAction Stop | Out-Null
+            } elseif ((Read-AppBrowserValue -Definition $Definition).Exists) {
+                Remove-ItemProperty -LiteralPath $Definition.Path -Name $Definition.Name -ErrorAction Stop
+            }
+        }
+        'Pua' { Set-MpPreference -PUAProtection $Value.Value -ErrorAction Stop }
+        'Mitigation' {
+            if ($Value.Value -eq 'NOTSET') { Set-ProcessMitigation -System -Remove -Disable $Definition.Name -ErrorAction Stop | Out-Null }
+            elseif ($Value.Value -eq 'ON') { Set-ProcessMitigation -System -Enable $Definition.Name -ErrorAction Stop | Out-Null }
+            else { Set-ProcessMitigation -System -Disable $Definition.Name -ErrorAction Stop | Out-Null }
+        }
+    }
+}
+
+function Test-AppBrowserValue {
+    param($Definition, $Expected)
+    $actual = Read-AppBrowserValue -Definition $Definition
+    if ($Definition.Kind -eq 'Registry' -and $actual.Exists -ne $Expected.Exists) { return $false }
+    $actual.Value -eq $Expected.Value
+}
+
+function Wait-AppBrowserValue {
+    param($Definition, $Expected)
+    for ($attempt = 0; $attempt -lt 5; $attempt++) {
+        if (Test-AppBrowserValue -Definition $Definition -Expected $Expected) { return }
+        if ($attempt -lt 4) { Start-Sleep -Milliseconds 200 }
+    }
+    throw "Configuration readback failed for $($Definition.Id). Check management policy and refresh the status."
+}
+
+function Assert-AppBrowserEntries {
+    param([object[]]$Entries)
+    if ($Entries.Count -gt @(Get-AppBrowserDefinitions).Count) { throw 'Invalid App & browser baseline count.' }
+    $seen = @{}
+    foreach ($entry in $Entries) {
+        $definition = Get-AppBrowserDefinition -Id $entry.Id
+        if ($seen.ContainsKey($entry.Id)) { throw 'Duplicate App & browser baseline entry.' }
+        $seen[$entry.Id] = $true
+        if ($definition.User) {
+            try { $null = New-Object Security.Principal.SecurityIdentifier($entry.UserSid) }
+            catch { throw 'Invalid user identity in App & browser baseline.' }
+        }
+        if ($definition.Kind -eq 'Registry') {
+            if ($entry.Before.Exists -isnot [bool]) { throw 'Invalid registry baseline presence flag.' }
+            if ($entry.Before.Exists) {
+                if (($entry.Before.Value -isnot [int] -and $entry.Before.Value -isnot [long]) -or $entry.Before.Value -notin @(0, 1)) { throw 'Invalid registry baseline value.' }
+            } elseif ($null -ne $entry.Before.Value) { throw 'Absent registry baseline must not contain a value.' }
+        } elseif ($definition.Kind -eq 'Pua') {
+            if (($entry.Before.Value -isnot [int] -and $entry.Before.Value -isnot [long]) -or $entry.Before.Value -notin @(0, 1, 2)) { throw 'Invalid PUA baseline.' }
+        } elseif ($entry.Before.Value -notin @('ON', 'OFF', 'NOTSET')) { throw 'Invalid mitigation baseline.' }
+    }
+}
+
+function Get-AppBrowserPlan {
+    param($Platform)
+    $entries = @(); $skipped = @()
+    foreach ($definition in Get-AppBrowserDefinitions) {
+        if ($Platform.Build -lt $definition.MinBuild -or ($definition.Policy -and -not $Platform.PolicyEdition)) {
+            $skipped += "$($definition.Id): unsupported Windows build or edition."
+            continue
+        }
+        try {
+            if ($definition.Kind -eq 'Pua') {
+                $defender = Get-MpComputerStatus -ErrorAction Stop
+                if ($defender.IsTamperProtected -isnot [bool] -or $defender.IsTamperProtected) { throw 'Tamper Protection must permit the change; use option 1, then retry option 5.' }
+            }
+            $before = Read-AppBrowserValue -Definition $definition
+            $target = if ($definition.Kind -eq 'Registry') { [pscustomobject]@{ Exists = $true; Value = 0 } }
+                elseif ($definition.Kind -eq 'Pua') { [pscustomobject]@{ Value = 0 } }
+                else { [pscustomobject]@{ Value = 'OFF' } }
+            $entries += [pscustomobject]@{ Id = $definition.Id; UserSid = $(if ($definition.User) { Get-AppBrowserUserSid } else { $null }); Before = $before; Target = $target }
+        } catch { $skipped += "$($definition.Id): $($_.Exception.Message)" }
+    }
+    [pscustomobject]@{ Entries = $entries; Skipped = $skipped }
+}
+
+function Restore-AppBrowserEntries {
+    param([object[]]$Entries)
+    $errors = @()
+    for ($index = $Entries.Count - 1; $index -ge 0; $index--) {
+        $entry = $Entries[$index]
+        try {
+            $definition = Get-AppBrowserDefinition -Id $entry.Id
+            if ($definition.User -and $entry.UserSid -ne (Get-AppBrowserUserSid)) { throw 'Run recovery as the same user who captured the Store app setting.' }
+            if (-not (Test-AppBrowserValue -Definition $definition -Expected $entry.Before)) {
+                Set-AppBrowserValue -Definition $definition -Value $entry.Before
+                Wait-AppBrowserValue -Definition $definition -Expected $entry.Before
+            }
+        } catch { $errors += "$($entry.Id): $($_.Exception.Message)" }
+    }
+    if ($errors.Count) { throw ($errors -join '; ') }
+}
+
+function Invoke-AppBrowserConfiguration {
+    param([string]$Directory, $State)
+    $platform = Get-AppBrowserPlatform
+    if (-not $platform.Client -or $platform.Build -lt 15063) {
+        return [pscustomobject]@{ Status = 'Unsupported'; Detail = 'This App & browser profile targets Windows 10/11 client. No changes were made.' }
+    }
+    $plan = Get-AppBrowserPlan -Platform $platform
+    if (-not @($plan.Entries).Count) {
+        return [pscustomobject]@{ Status = 'Blocked'; AllControlsOff = $false; Skipped = $plan.Skipped; Detail = 'No available controls could be prepared.' }
+    }
+    foreach ($entry in $plan.Entries) {
+        $existing = @($State.AppBrowserEntries | Where-Object Id -eq $entry.Id)
+        if ($existing.Count -and $entry.UserSid -and $existing[0].UserSid -ne $entry.UserSid) { throw 'An App & browser baseline already belongs to another user. Restore it first.' }
+        if (-not $existing.Count) { $State.AppBrowserEntries = @($State.AppBrowserEntries) + $entry }
+    }
+    Assert-AppBrowserEntries -Entries @($State.AppBrowserEntries)
+    Save-ConsoleState -Directory $Directory -State $State
+    $attempted = @()
+    try {
+        Initialize-DrillEventSource
+        Write-DrillRecord -Directory $Directory -RunId $State.RunId -Action Started -Detail 'App & browser control configuration requested.'
+        foreach ($entry in $plan.Entries) {
+            $definition = Get-AppBrowserDefinition -Id $entry.Id
+            if (-not (Test-AppBrowserValue -Definition $definition -Expected $entry.Target)) {
+                if ($definition.Kind -eq 'Mitigation' -and $State.AppBrowserRestartBoot -ne (Get-DrillBootId)) {
+                    $State.AppBrowserRestartBoot = Get-DrillBootId
+                    Save-ConsoleState -Directory $Directory -State $State
+                }
+                $attempted += $entry
+                Set-AppBrowserValue -Definition $definition -Value $entry.Target
+                Wait-AppBrowserValue -Definition $definition -Expected $entry.Target
+            }
+        }
+        Write-DrillRecord -Directory $Directory -RunId $State.RunId -Action ConfigurationVerified -Detail 'App & browser stored settings verified; runtime and remaining controls require review.'
+    } catch {
+        $failure = $_.Exception.Message; $rollbackError = $null
+        try { Restore-AppBrowserEntries -Entries $attempted } catch { $rollbackError = $_.Exception.Message }
+        throw "App & browser configuration failed: $failure. Rollback error: $rollbackError. Baseline retained; use option 4. Restart if exploit settings were attempted."
+    }
+    [pscustomobject]@{
+        Status = 'ConfiguredReviewRequired'; AllControlsOff = $false; RunId = $State.RunId
+        ConfigurationVerified = $true; RuntimeVerified = $false
+        Configured = @($plan.Entries | ForEach-Object Id); Skipped = @($plan.Skipped)
+        RestartRequired = [bool]($State.AppBrowserRestartBoot -and $State.AppBrowserRestartBoot -eq (Get-DrillBootId))
+        ManualSteps = @('Review Smart App Control on Windows 11 if present.', 'Review program-specific exploit overrides and any isolated browsing feature.', 'Verify Edge settings and edge://policy; unmanaged Edge may ignore its policies.', 'Verify Windows Security toggles after restart; local policy values do not prove effective behavior.')
+        Detail = 'Option 4 restores recorded settings. Smart App Control and program-specific mitigations are not changed automatically.'
+    }
+}
+
+function Get-AppBrowserStatus {
+    $rows = foreach ($definition in Get-AppBrowserDefinitions) {
+        try { [pscustomobject]@{ Control = $definition.Id; Configuration = (Read-AppBrowserValue -Definition $definition); Error = $null } }
+        catch { [pscustomobject]@{ Control = $definition.Id; Configuration = $null; Error = $_.Exception.Message } }
+    }
+    $smartApp = 'Unknown'
+    try {
+        $status = Get-MpComputerStatus -ErrorAction Stop
+        $property = $status.PSObject.Properties['SmartAppControlState']
+        if ($null -ne $property -and -not [string]::IsNullOrWhiteSpace([string]$property.Value)) { $smartApp = [string]$property.Value }
+    } catch { }
+    [pscustomobject]@{ Controls = @($rows); SmartAppControl = $smartApp; RuntimeVerified = $false; Detail = 'Configuration readback only. Review Windows Security and browser policy before taking a checkpoint.' }
+}
+
+function Show-AppBrowserAction {
+    $result = Invoke-ConsoleAction -Action DisableAppBrowser
+    if ($null -eq $result) { return }
+    $result | Format-List Status, ConfigurationVerified, RuntimeVerified, AllControlsOff, RestartRequired, Detail
+    foreach ($field in @('Configured', 'Skipped', 'ManualSteps')) {
+        if ($null -ne $result.PSObject.Properties[$field]) {
+            Write-Host "$($field):" -ForegroundColor Cyan
+            foreach ($item in @($result.$field)) { Write-Host "  - $item" }
+        }
+    }
+    Write-Host 'Review the remaining controls in Windows Security > App & browser control.'
+    try { Start-Process -FilePath 'windowsdefender://appbrowser' -WindowStyle Normal -ErrorAction Stop | Out-Null }
+    catch { Write-Warning 'Open Windows Security > App & browser control manually.' }
+}
+
+
 # Console functions are bundled with the core into Windows-Cyber-Drill.ps1.
 function Get-ConsoleTroubleshootingMode {
     param($DefenderStatus)
@@ -676,6 +927,7 @@ function Get-ConsoleMenuText {
  [2] Disable Defender real-time     - Windows 10/11 and Windows Server
  [3] Disable Windows Firewall       - Domain, Private, and Public
  [4] Restore all recorded changes   - Recover the saved baseline
+ [5] Disable App & browser controls - Supported settings + manual review
 
  [S] Check current status
  [H] Help and platform support
@@ -758,6 +1010,11 @@ function Assert-ConsoleState {
     if ($State.FeaturePhase -notin @('None', 'RemovalRequested', 'InstallRequested', 'Verified')) { throw 'Invalid feature recovery phase.' }
     $tamper = $State.PSObject.Properties['TamperBefore']
     if ($null -ne $tamper -and $null -ne $tamper.Value -and $tamper.Value -isnot [bool]) { throw 'Invalid Tamper Protection baseline.' }
+    $appBrowser = $State.PSObject.Properties['AppBrowserEntries']
+    if ($null -ne $appBrowser) { Assert-AppBrowserEntries -Entries @($appBrowser.Value) }
+    $appBoot = $State.PSObject.Properties['AppBrowserRestartBoot']
+    if ($null -ne $appBoot -and $null -ne $appBoot.Value -and
+        ($appBoot.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($appBoot.Value) -or $appBoot.Value.Length -gt 128)) { throw 'Invalid App & browser boot identity.' }
     if ($null -ne $State.FeatureBefore) {
         if ($State.FeatureBefore.Installed -isnot [bool] -or $State.FeatureBefore.ServiceRunning -isnot [bool]) { throw 'Invalid feature baseline.' }
     } elseif ($State.FeaturePhase -ne 'None') { throw 'Feature recovery metadata has no baseline.' }
@@ -776,6 +1033,8 @@ function Read-ConsoleState {
         $state = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
         Assert-ConsoleState -State $state
         if ($null -eq $state.PSObject.Properties['TamperBefore']) { $state | Add-Member -NotePropertyName TamperBefore -NotePropertyValue $null }
+        if ($null -eq $state.PSObject.Properties['AppBrowserEntries']) { $state | Add-Member -NotePropertyName AppBrowserEntries -NotePropertyValue @() }
+        if ($null -eq $state.PSObject.Properties['AppBrowserRestartBoot']) { $state | Add-Member -NotePropertyName AppBrowserRestartBoot -NotePropertyValue $null }
         return $state
     }
     $state = [pscustomobject]@{
@@ -783,6 +1042,7 @@ function Read-ConsoleState {
         Computer = $env:COMPUTERNAME; MachineId = Get-DrillMachineId
         CreatedUtc = [DateTime]::UtcNow.ToString('o'); Entries = @()
         FeatureBefore = $null; FeaturePhase = 'None'; FeatureBoot = $null; LegacyFiles = @(); TamperBefore = $null
+        AppBrowserEntries = @(); AppBrowserRestartBoot = $null
     }
     $oldActive = Join-Path $Directory 'active.json'
     $oldProfile = Join-Path $Directory 'snapshot-profile.json'
@@ -846,6 +1106,22 @@ function Restore-ConsoleState {
         try { Restore-DrillEntries -Entries @($State.Entries | Where-Object Kind -eq 'DefenderRealtime') }
         catch { $errors += $_.Exception.Message }
     }
+    if (@($State.AppBrowserEntries).Count) {
+        try {
+            $mitigationChange = $false
+            foreach ($entry in @($State.AppBrowserEntries | Where-Object Id -like 'Exploit.*')) {
+                try {
+                    if (-not (Test-AppBrowserValue -Definition (Get-AppBrowserDefinition -Id $entry.Id) -Expected $entry.Before)) { $mitigationChange = $true }
+                } catch { $mitigationChange = $true }
+            }
+            if ($mitigationChange) {
+                $State.AppBrowserRestartBoot = Get-DrillBootId
+                Save-ConsoleState -Directory $Directory -State $State
+            }
+            Restore-AppBrowserEntries -Entries @($State.AppBrowserEntries)
+        } catch { $errors += $_.Exception.Message }
+        if ($State.AppBrowserRestartBoot -and $State.AppBrowserRestartBoot -eq (Get-DrillBootId)) { $reboot = $true }
+    }
     # Restore Tamper Protection last so it does not block pending Defender recovery.
     if (-not $errors.Count -and -not $reboot -and $null -ne $State.TamperBefore) {
         try { Set-ConsoleTamperProtection -Enabled $State.TamperBefore }
@@ -870,7 +1146,7 @@ function Restore-ConsoleState {
 
 function Invoke-ConsoleAction {
     [CmdletBinding(SupportsShouldProcess)]
-    param([Parameter(Mandatory)][ValidateSet('PrepareDefender', 'DisableDefender', 'DisableFirewall', 'Restore')][string]$Action)
+    param([Parameter(Mandatory)][ValidateSet('PrepareDefender', 'DisableDefender', 'DisableFirewall', 'DisableAppBrowser', 'Restore')][string]$Action)
     if (-not $PSCmdlet.ShouldProcess($env:COMPUTERNAME, $Action)) { return }
     Assert-DrillAdministrator
     $prepareTamper = $false
@@ -892,7 +1168,7 @@ function Invoke-ConsoleAction {
     try {
         $lock = [IO.File]::Open((Join-Path $directory 'operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
         $state = Read-ConsoleState -Directory $directory
-        if ($Action -eq 'Restore' -and -not @($state.Entries).Count -and $null -eq $state.FeatureBefore -and $null -eq $state.TamperBefore) {
+        if ($Action -eq 'Restore' -and -not @($state.Entries).Count -and -not @($state.AppBrowserEntries).Count -and $null -eq $state.FeatureBefore -and $null -eq $state.TamperBefore) {
             return [pscustomobject]@{ Status = 'NoBaseline'; Detail = 'There are no recorded changes to restore. Manual or unrelated changes are not inferred.' }
         }
         if ($Action -eq 'Restore') {
@@ -905,6 +1181,7 @@ function Invoke-ConsoleAction {
         if ($state.FeaturePhase -in @('RemovalRequested', 'InstallRequested') -and $state.FeatureBoot -eq (Get-DrillBootId)) {
             return [pscustomobject]@{ Status = 'RestartRequired'; Detail = 'Complete the pending feature change by restarting before another change.' }
         }
+        if ($Action -eq 'DisableAppBrowser') { return Invoke-AppBrowserConfiguration -Directory $directory -State $state }
         if ($prepareTamper) {
             if ($null -eq $state.TamperBefore) { $state.TamperBefore = $true }
             Save-ConsoleState -Directory $directory -State $state
@@ -958,6 +1235,8 @@ function Show-ConsoleHelp {
     Write-Host '2: Prepare Tamper Protection when the supported mode permits it, then disable real-time protection. Windows or policy may re-enable it.'
     Write-Host '3: Disable all three firewall profiles. It does not depend on Tamper Protection.'
     Write-Host '4: Restore saved values, including recorded Tamper Protection and earlier toolkit baselines.'
+    Write-Host '5: Configure supported App & browser controls off and open the review page. Smart App Control and per-program exploit overrides require manual review.'
+    Write-Host 'App & browser policy readback does not verify runtime enforcement. Restart after system mitigation changes; option 4 restores recorded preferences.'
     Write-Host 'Recovery can reinstall a Server feature removed by an earlier version; reboot and select 4 again to finish.'
     Write-Host 'Restore manual Tamper Protection changes in the UI. Feature reinstall does not reconstruct antivirus history or unrecorded settings.'
     Write-Host 'Third-party antivirus products are not disabled or uninstalled by this tool.'
@@ -968,7 +1247,7 @@ function Start-LabConsole {
     while ($true) {
         try { Clear-Host } catch { }
         Write-Host (Get-ConsoleMenuText -Status (Get-ConsoleStatus)) -ForegroundColor Cyan
-        $choice = (Read-Host 'Choose a menu option using your keyboard [1,2,3,4,S,H,0]').Trim().ToUpperInvariant()
+        $choice = (Read-Host 'Choose a menu option using your keyboard [1,2,3,4,5,S,H,0]').Trim().ToUpperInvariant()
         if ($choice -eq '0') { return }
         try {
             switch ($choice) {
@@ -976,9 +1255,10 @@ function Start-LabConsole {
                 '2' { Invoke-ConsoleAction -Action DisableDefender | Format-List }
                 '3' { Invoke-ConsoleAction -Action DisableFirewall | Format-List }
                 '4' { Invoke-ConsoleAction -Action Restore | Format-List }
+                '5' { Show-AppBrowserAction }
                 'S' { Get-ConsoleStatus | Format-List }
                 'H' { Show-ConsoleHelp }
-                default { Write-Host 'Choose 1-4, S, H, or 0.' -ForegroundColor Yellow }
+                default { Write-Host 'Choose 1-5, S, H, or 0.' -ForegroundColor Yellow }
             }
         } catch { Write-Host $_.Exception.Message -ForegroundColor Yellow }
         if ($choice -ne '1') { Read-Host 'Press Enter to return to the menu' | Out-Null }
@@ -990,6 +1270,7 @@ if (-not $NoRun) {
     switch ($Action) {
         'Menu' { Start-LabConsole }
         'Status' { Get-ConsoleStatus }
+        'AppBrowserStatus' { Get-AppBrowserStatus }
         'Prepare' { Show-ConsolePreparation }
         default { Invoke-ConsoleAction -Action $Action }
     }
