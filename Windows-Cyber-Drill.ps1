@@ -2,7 +2,7 @@
 # Generated from the repository sources. This file runs independently.
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [ValidateSet('Menu', 'Status', 'Prepare', 'DisableDefender', 'UninstallDefender', 'DisableFirewall', 'Restore')]
+    [ValidateSet('Menu', 'Status', 'Prepare', 'PrepareDefender', 'DisableDefender', 'DisableFirewall', 'Restore')]
     [string]$Action = 'Menu',
     [switch]$NoRun
 )
@@ -270,7 +270,7 @@ function Invoke-DrillConfiguration {
         $lock = [IO.File]::Open((Join-Path $directory 'operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
         $activePath = Join-Path $directory 'active.json'
         if (Test-Path -LiteralPath (Join-Path $directory 'console-active.json')) {
-            throw 'The menu console has an active baseline. Use option 5 in Windows-Cyber-Drill.ps1 to restore it.'
+            throw 'The menu console has an active baseline. Use option 4 in Windows-Cyber-Drill.ps1 to restore it.'
         }
         if (Test-Path -LiteralPath (Join-Path $directory 'snapshot-profile.json')) {
             throw 'A persistent snapshot profile exists. Recover it by reverting the pre-drill VM snapshot before starting another drill.'
@@ -592,15 +592,44 @@ function Test-DrillCheckpoint {
 
 
 # Console functions are bundled with the core into Windows-Cyber-Drill.ps1.
+function Get-ConsoleTroubleshootingMode {
+    param($DefenderStatus)
+    $property = $DefenderStatus.PSObject.Properties['TroubleShootingMode']
+    if ($null -ne $property -and [string]$property.Value -in @('Enabled', 'Disabled')) { return [string]$property.Value }
+    'Unknown'
+}
+
+function Set-ConsoleTamperProtection {
+    param([Parameter(Mandatory)][bool]$Enabled)
+    $status = Get-MpComputerStatus -ErrorAction Stop
+    if ($status.IsTamperProtected -isnot [bool]) { throw 'Tamper Protection status is unknown. No change was requested.' }
+    if ($status.IsTamperProtected -eq $Enabled) { return }
+    if ((Get-ConsoleTroubleshootingMode -DefenderStatus $status) -ne 'Enabled') {
+        throw 'Defender troubleshooting mode is not active. Use Windows Security or the authorized management policy.'
+    }
+    $command = Get-Command Set-MpPreference -ErrorAction Stop
+    if (-not $command.Parameters.ContainsKey('DisableTamperProtection')) {
+        throw 'This Defender installation does not expose the supported Tamper Protection parameter.'
+    }
+    Set-MpPreference -DisableTamperProtection (-not $Enabled) -ErrorAction Stop
+    for ($attempt = 0; $attempt -lt 5; $attempt++) {
+        $current = Get-MpComputerStatus -ErrorAction Stop
+        if ($current.IsTamperProtected -is [bool] -and $current.IsTamperProtected -eq $Enabled) { return }
+        if ($attempt -lt 4) { Start-Sleep -Milliseconds 200 }
+    }
+    throw 'Tamper Protection did not reach the requested state. The policy or troubleshooting window may have changed.'
+}
+
 function Get-ConsoleStatus {
     $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($identity)
-    $realtime = 'Unknown'; $tamper = 'Unknown'; $defenderError = $null
+    $realtime = 'Unknown'; $tamper = 'Unknown'; $troubleshooting = 'Unknown'; $defenderError = $null
     try {
         $defender = Get-MpComputerStatus -ErrorAction Stop
         if ($defender.RealTimeProtectionEnabled -is [bool]) { $realtime = if ($defender.RealTimeProtectionEnabled) { 'On' } else { 'Off' } }
         if ($defender.IsTamperProtected -is [bool]) { $tamper = if ($defender.IsTamperProtected) { 'On' } else { 'Off' } }
+        $troubleshooting = Get-ConsoleTroubleshootingMode -DefenderStatus $defender
     } catch { $defenderError = $_.Exception.Message }
     $featureText = 'Unknown platform'
     if ($os.ProductType -eq 1) { $featureText = 'Built into Windows client; full removal unavailable' }
@@ -616,13 +645,14 @@ function Get-ConsoleStatus {
     $directory = Get-DrillStateDirectory
     $recovery = 'No recorded changes'
     try {
-        if (Test-Path -LiteralPath (Join-Path $directory 'console-active.json') -ErrorAction Stop) { $recovery = 'Saved baseline - option 5 restores it' }
-        elseif ((Test-Path -LiteralPath (Join-Path $directory 'active.json')) -or (Test-Path -LiteralPath (Join-Path $directory 'snapshot-profile.json'))) { $recovery = 'Earlier toolkit baseline - option 5 can recover it' }
+        if (Test-Path -LiteralPath (Join-Path $directory 'console-active.json') -ErrorAction Stop) { $recovery = 'Saved baseline - option 4 restores it' }
+        elseif ((Test-Path -LiteralPath (Join-Path $directory 'active.json')) -or (Test-Path -LiteralPath (Join-Path $directory 'snapshot-profile.json'))) { $recovery = 'Earlier toolkit baseline - option 4 can recover it' }
     } catch { $recovery = 'Open as Administrator to read the baseline' }
     [pscustomobject]@{
         Computer = $env:COMPUTERNAME; OperatingSystem = $os.Caption
         IsAdministrator = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
         RealtimeProtection = $realtime; TamperProtection = $tamper
+        TroubleshootingMode = $troubleshooting
         DefenderError = $defenderError; DefenderFeature = $featureText; Firewall = $firewall; Recovery = $recovery
     }
 }
@@ -637,50 +667,75 @@ function Get-ConsoleMenuText {
  System       : $($Status.OperatingSystem)
  Administrator: $($Status.IsAdministrator)
  Defender     : Real-time $($Status.RealtimeProtection) | Tamper $($Status.TamperProtection)
+ Troubleshoot : $($Status.TroubleshootingMode)
  Feature      : $($Status.DefenderFeature)
  Firewall     : $($Status.Firewall)
  Recovery     : $($Status.Recovery)
 ----------------------------------------------------------------------
  [1] Prepare and troubleshoot       - Tamper Protection and prerequisites
  [2] Disable Defender real-time     - Windows 10/11 and Windows Server
- [3] Uninstall Defender Antivirus   - Windows Server feature removal
- [4] Disable Windows Firewall       - Domain, Private, and Public
- [5] Restore all recorded changes   - Includes Server feature reinstall
+ [3] Disable Windows Firewall       - Domain, Private, and Public
+ [4] Restore all recorded changes   - Recover the saved baseline
 
  [S] Check current status
  [H] Help and platform support
  [0] Exit
 ----------------------------------------------------------------------
- For isolated lab VMs. Disable/uninstall actions reduce protection.
+ For isolated lab VMs. Disabling controls reduces protection.
 "@
 }
 
 function Show-ConsolePreparation {
     [CmdletBinding()]
     param([switch]$Interactive)
+    $prepareOnRefresh = $true
+    $settingsOpened = $false
     do {
         $status = Get-ConsoleStatus
+        if ($Interactive -and $prepareOnRefresh -and $status.IsAdministrator -and
+            $status.TamperProtection -eq 'On' -and $status.TroubleshootingMode -eq 'Enabled') {
+            $prepareOnRefresh = $false
+            try {
+                Invoke-ConsoleAction -Action PrepareDefender | Format-List
+                $status = Get-ConsoleStatus
+            } catch { Write-Warning $_.Exception.Message }
+        }
         Write-Host 'PREPARATION AND TROUBLESHOOTING' -ForegroundColor Cyan
         Write-Host "Administrator: $($status.IsAdministrator) | Real-time: $($status.RealtimeProtection) | Tamper Protection: $($status.TamperProtection)"
         Write-Host "Execution policy: $(Get-ExecutionPolicy)"
+        Write-Host "Defender troubleshooting mode: $($status.TroubleshootingMode)"
         if (-not $status.IsAdministrator) { Write-Warning 'Open this tool using Run as administrator before changing controls.' }
         if ($status.TamperProtection -eq 'On') {
-            Write-Host 'Defender changes are currently blocked by Tamper Protection.' -ForegroundColor Yellow
+            Write-Host 'Local Administrator rights do not override Tamper Protection during normal operation.' -ForegroundColor Yellow
             Write-Host 'For an unmanaged disposable VM: Windows Security > Virus & threat protection > Manage settings > Tamper Protection > Off.'
-            Write-Host 'For managed devices, use the authorized management policy or Defender troubleshooting window.'
-            Write-Host 'This tool opens the settings and checks the result. It cannot force a protected setting off.'
+            Write-Host 'For an enrolled device: enable troubleshooting mode for this device in the Defender portal, then select R.'
+            Write-Host 'When that mode is active, preparation can temporarily turn off Tamper Protection and verify the result.'
+            if ($Interactive -and -not $settingsOpened -and $status.TroubleshootingMode -ne 'Enabled') {
+                $settingsOpened = $true
+                Open-ConsoleSecuritySettings
+            }
         } elseif ($status.TamperProtection -eq 'Off') {
             Write-Host 'Tamper Protection is off. Option 2 still verifies Defender mode and the effective result.' -ForegroundColor Green
         } else { Write-Warning 'Defender status is unavailable. The feature may be absent or its provider may not be accessible.' }
         Write-Host 'Firewall changes do not require Tamper Protection to be disabled.'
-        Write-Host 'After the exercise, restore any Tamper Protection setting you changed manually.'
+        Write-Host 'Option 4 restores recorded changes. Restore manual Tamper Protection changes through the UI or policy.'
+        Write-Host 'Troubleshooting changes are temporary and may revert when the management window ends.'
         if (-not $Interactive) { return $status }
-        $choice = (Read-Host '[O] Open Windows Security  [R] Refresh status  [0] Back').Trim().ToUpperInvariant()
-        if ($choice -eq 'O') {
-            try { Start-Process -FilePath 'windowsdefender:' -WindowStyle Normal -ErrorAction Stop | Out-Null }
-            catch { Write-Warning 'Windows Security could not be opened. Use the settings UI or management console available on this device.' }
+        $choice = (Read-Host '[O] Windows Security  [M] Defender portal  [R] Refresh and prepare  [0] Back').Trim().ToUpperInvariant()
+        switch ($choice) {
+            'O' { Open-ConsoleSecuritySettings }
+            'M' {
+                try { Start-Process -FilePath 'https://security.microsoft.com/machines' -WindowStyle Normal -ErrorAction Stop | Out-Null }
+                catch { Write-Warning 'Open https://security.microsoft.com/machines in your browser to manage this device.' }
+            }
+            'R' { $prepareOnRefresh = $true }
         }
     } while ($choice -ne '0')
+}
+
+function Open-ConsoleSecuritySettings {
+    try { Start-Process -FilePath 'windowsdefender:' -WindowStyle Normal -ErrorAction Stop | Out-Null }
+    catch { Write-Warning 'Windows Security could not be opened. Use the settings UI or management console available on this device.' }
 }
 
 function Save-ConsoleState {
@@ -701,6 +756,8 @@ function Assert-ConsoleState {
     if (-not [guid]::TryParse($State.RunId, [ref]$id)) { throw 'Invalid console run ID.' }
     if (@($State.Entries).Count) { Assert-DrillSnapshot -Snapshot $State }
     if ($State.FeaturePhase -notin @('None', 'RemovalRequested', 'InstallRequested', 'Verified')) { throw 'Invalid feature recovery phase.' }
+    $tamper = $State.PSObject.Properties['TamperBefore']
+    if ($null -ne $tamper -and $null -ne $tamper.Value -and $tamper.Value -isnot [bool]) { throw 'Invalid Tamper Protection baseline.' }
     if ($null -ne $State.FeatureBefore) {
         if ($State.FeatureBefore.Installed -isnot [bool] -or $State.FeatureBefore.ServiceRunning -isnot [bool]) { throw 'Invalid feature baseline.' }
     } elseif ($State.FeaturePhase -ne 'None') { throw 'Feature recovery metadata has no baseline.' }
@@ -718,13 +775,14 @@ function Read-ConsoleState {
     if (Test-Path -LiteralPath $path) {
         $state = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
         Assert-ConsoleState -State $state
+        if ($null -eq $state.PSObject.Properties['TamperBefore']) { $state | Add-Member -NotePropertyName TamperBefore -NotePropertyValue $null }
         return $state
     }
     $state = [pscustomobject]@{
         ConsoleSchema = 1; SchemaVersion = 1; RunId = [guid]::NewGuid().ToString()
         Computer = $env:COMPUTERNAME; MachineId = Get-DrillMachineId
         CreatedUtc = [DateTime]::UtcNow.ToString('o'); Entries = @()
-        FeatureBefore = $null; FeaturePhase = 'None'; FeatureBoot = $null; LegacyFiles = @()
+        FeatureBefore = $null; FeaturePhase = 'None'; FeatureBoot = $null; LegacyFiles = @(); TamperBefore = $null
     }
     $oldActive = Join-Path $Directory 'active.json'
     $oldProfile = Join-Path $Directory 'snapshot-profile.json'
@@ -777,7 +835,7 @@ function Restore-ConsoleState {
                 Install-ConsoleDefenderFeature
                 $reboot = $true; $featureReady = $false
             } elseif ($State.FeatureBefore.ServiceRunning -and -not $current.ServiceRunning) {
-                throw 'Defender is installed but its service is not running. Check service health and policy, then retry option 5.'
+                throw 'Defender is installed but its service is not running. Check service health and policy, then retry option 4.'
             } else {
                 $State.FeaturePhase = 'Verified'
                 Save-ConsoleState -Directory $Directory -State $State
@@ -788,11 +846,16 @@ function Restore-ConsoleState {
         try { Restore-DrillEntries -Entries @($State.Entries | Where-Object Kind -eq 'DefenderRealtime') }
         catch { $errors += $_.Exception.Message }
     }
+    # Restore Tamper Protection last so it does not block pending Defender recovery.
+    if (-not $errors.Count -and -not $reboot -and $null -ne $State.TamperBefore) {
+        try { Set-ConsoleTamperProtection -Enabled $State.TamperBefore }
+        catch { $errors += $_.Exception.Message }
+    }
     if ($errors.Count -or $reboot) {
         return [pscustomobject]@{
             Status = $(if ($errors.Count) { 'RestoreIncomplete' } else { 'RestartRequired' })
             RestartRequired = $reboot; Restored = $false; Errors = ($errors -join '; ')
-            NextStep = 'Keep the baseline. Restart if requested, then run option 5 again.'
+            NextStep = 'Keep the baseline. Restart if requested, then run option 4 again.'
         }
     }
     foreach ($name in @($State.LegacyFiles)) {
@@ -807,35 +870,29 @@ function Restore-ConsoleState {
 
 function Invoke-ConsoleAction {
     [CmdletBinding(SupportsShouldProcess)]
-    param([Parameter(Mandatory)][ValidateSet('DisableDefender', 'UninstallDefender', 'DisableFirewall', 'Restore')][string]$Action)
+    param([Parameter(Mandatory)][ValidateSet('PrepareDefender', 'DisableDefender', 'DisableFirewall', 'Restore')][string]$Action)
     if (-not $PSCmdlet.ShouldProcess($env:COMPUTERNAME, $Action)) { return }
     Assert-DrillAdministrator
-    if ($Action -eq 'UninstallDefender') {
-        if ((Get-DrillPlatformKind) -eq 'Client') {
-            return [pscustomobject]@{ Status = 'Unsupported'; Detail = 'Windows 10/11 has no supported Defender feature-removal path in this tool. Option 2 changes real-time protection only.' }
-        }
-        Assert-DrillFullAntivirusPlatform
-        $feature = Read-DrillServerAntivirus
-        if (-not $feature.Installed) {
-            return [pscustomobject]@{
-                Status = $(if ($feature.ServiceRunning) { 'RestartRequired' } else { 'AlreadyAbsent' })
-                Detail = 'The feature is already absent or awaiting reboot. Use option 5 to recover a recorded uninstall.'
-            }
-        }
-    }
-    if ($Action -in @('DisableDefender', 'UninstallDefender')) {
+    $prepareTamper = $false
+    if ($Action -in @('PrepareDefender', 'DisableDefender')) {
         $status = Get-MpComputerStatus -ErrorAction Stop
+        if ($status.IsTamperProtected -isnot [bool]) { throw 'Tamper Protection status is unknown. No change was requested.' }
         if ($status.IsTamperProtected) {
-            return [pscustomobject]@{ Status = 'Blocked'; Detail = 'Tamper Protection is on. Choose option 1 to open settings and refresh its state. No security setting was changed.' }
+            if ((Get-ConsoleTroubleshootingMode -DefenderStatus $status) -ne 'Enabled') {
+                return [pscustomobject]@{ Status = 'Blocked'; Detail = 'Local Administrator rights do not override Tamper Protection. Use option 1 for Windows Security or an authorized Defender troubleshooting window. No security setting was changed.' }
+            }
+            $prepareTamper = $true
+        } elseif ($Action -eq 'PrepareDefender') {
+            return [pscustomobject]@{ Status = 'Ready'; Detail = 'Tamper Protection is already off. No change was needed.' }
         }
-        if ($Action -eq 'DisableDefender') { Assert-DrillPreflight -Controls DefenderRealtime }
+        if ($Action -eq 'DisableDefender' -and -not $prepareTamper) { Assert-DrillPreflight -Controls DefenderRealtime }
     }
     $directory = Initialize-DrillStateDirectory
     $lock = $null
     try {
         $lock = [IO.File]::Open((Join-Path $directory 'operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
         $state = Read-ConsoleState -Directory $directory
-        if ($Action -eq 'Restore' -and -not @($state.Entries).Count -and $null -eq $state.FeatureBefore) {
+        if ($Action -eq 'Restore' -and -not @($state.Entries).Count -and $null -eq $state.FeatureBefore -and $null -eq $state.TamperBefore) {
             return [pscustomobject]@{ Status = 'NoBaseline'; Detail = 'There are no recorded changes to restore. Manual or unrelated changes are not inferred.' }
         }
         if ($Action -eq 'Restore') {
@@ -848,23 +905,20 @@ function Invoke-ConsoleAction {
         if ($state.FeaturePhase -in @('RemovalRequested', 'InstallRequested') -and $state.FeatureBoot -eq (Get-DrillBootId)) {
             return [pscustomobject]@{ Status = 'RestartRequired'; Detail = 'Complete the pending feature change by restarting before another change.' }
         }
-        if ($Action -eq 'UninstallDefender') {
-            $before = Read-DrillServerAntivirus
-            if (-not $before.Installed) {
-                if ($before.ServiceRunning) { throw 'Defender feature removal is incomplete. Restart and inspect the service state.' }
-                return [pscustomobject]@{ Status = 'AlreadyAbsent'; Detail = 'The Defender Antivirus feature is already absent.' }
-            }
-            if ($null -eq $state.FeatureBefore) { $state.FeatureBefore = $before }
-            $state.FeaturePhase = 'RemovalRequested'
-            $state.FeatureBoot = Get-DrillBootId
+        if ($prepareTamper) {
+            if ($null -eq $state.TamperBefore) { $state.TamperBefore = $true }
             Save-ConsoleState -Directory $directory -State $state
             Initialize-DrillEventSource
-            Write-DrillRecord -Directory $directory -RunId $state.RunId -Action Started -Detail 'Server Defender feature removal requested.'
-            try { Remove-DrillServerAntivirus }
-            catch { throw "Feature removal failed or may be incomplete: $($_.Exception.Message). Keep the baseline, restart if needed, and use option 5." }
-            Write-DrillRecord -Directory $directory -RunId $state.RunId -Action RestartRequired -Detail 'Server Defender removal submitted; verify after restart.'
-            return [pscustomobject]@{ Status = 'RestartRequired'; Detail = 'Defender removal was submitted. Restart, then check status. Option 5 can reinstall the feature.' }
+            Write-DrillRecord -Directory $directory -RunId $state.RunId -Action Started -Detail 'Temporary Tamper Protection change in active Defender troubleshooting mode.'
+            try {
+                Set-ConsoleTamperProtection -Enabled $false
+                Write-DrillRecord -Directory $directory -RunId $state.RunId -Action Applied -Detail 'Tamper Protection is off and its original value is recorded.'
+            } catch { throw "Preparation failed: $($_.Exception.Message). Baseline retained; use option 4 to recover." }
         }
+        if ($Action -eq 'PrepareDefender') {
+            return [pscustomobject]@{ Status = 'Ready'; Detail = 'Tamper Protection is temporarily off. Option 4 restores its recorded state; the management window can also expire.' }
+        }
+        if ($prepareTamper) { Assert-DrillPreflight -Controls DefenderRealtime }
         $controls = if ($Action -eq 'DisableFirewall') { @('Firewall') } else { @('DefenderRealtime') }
         $plan = @(New-DrillPlan -Controls $controls -FirewallProfiles Domain,Private,Public)
         foreach ($entry in $plan) {
@@ -889,7 +943,7 @@ function Invoke-ConsoleAction {
             $rollbackError = $null
             try { Restore-DrillEntries -Entries $attempted }
             catch { $rollbackError = $_.Exception.Message }
-            throw "$Action failed: $failure. Rollback error: $rollbackError. Baseline retained; use option 5."
+            throw "$Action failed: $failure. Rollback error: $rollbackError. Baseline retained; use option 4."
         }
         [pscustomobject]@{
             Status = 'Applied'; Action = $Action; RunId = $state.RunId
@@ -900,12 +954,12 @@ function Invoke-ConsoleAction {
 
 function Show-ConsoleHelp {
     Write-Host 'This console manages Microsoft Defender and Windows Firewall on the local lab VM.'
-    Write-Host '1: Diagnose prerequisites and open Windows Security. Tamper Protection is changed through supported UI or management controls.'
-    Write-Host '2: Disable Defender real-time protection. Windows or policy may re-enable it.'
-    Write-Host '3: Remove the Defender feature on Windows Server 2022/2025. Full uninstall on Windows 10/11 is not implemented.'
-    Write-Host '4: Disable all three firewall profiles. It does not depend on Tamper Protection.'
-    Write-Host '5: Restore saved values, including earlier toolkit baselines. Reinstall a Server feature removed by this tool; reboot and select 5 again to finish.'
-    Write-Host 'Restore covers recorded settings. Restore manual Tamper Protection changes in the UI. Feature reinstall does not reconstruct antivirus history or unrecorded settings.'
+    Write-Host '1: Prepare Defender. In active troubleshooting mode, temporarily disable Tamper Protection and verify it; otherwise open Windows Security.'
+    Write-Host '2: Prepare Tamper Protection when the supported mode permits it, then disable real-time protection. Windows or policy may re-enable it.'
+    Write-Host '3: Disable all three firewall profiles. It does not depend on Tamper Protection.'
+    Write-Host '4: Restore saved values, including recorded Tamper Protection and earlier toolkit baselines.'
+    Write-Host 'Recovery can reinstall a Server feature removed by an earlier version; reboot and select 4 again to finish.'
+    Write-Host 'Restore manual Tamper Protection changes in the UI. Feature reinstall does not reconstruct antivirus history or unrecorded settings.'
     Write-Host 'Third-party antivirus products are not disabled or uninstalled by this tool.'
     Write-Host 'Keep a pre-drill VM snapshot. No reboot is automatic. Event logging and forwarding are preserved.'
 }
@@ -914,18 +968,17 @@ function Start-LabConsole {
     while ($true) {
         try { Clear-Host } catch { }
         Write-Host (Get-ConsoleMenuText -Status (Get-ConsoleStatus)) -ForegroundColor Cyan
-        $choice = (Read-Host 'Choose a menu option using your keyboard [1,2,3,4,5,S,H,0]').Trim().ToUpperInvariant()
+        $choice = (Read-Host 'Choose a menu option using your keyboard [1,2,3,4,S,H,0]').Trim().ToUpperInvariant()
         if ($choice -eq '0') { return }
         try {
             switch ($choice) {
                 '1' { Show-ConsolePreparation -Interactive }
                 '2' { Invoke-ConsoleAction -Action DisableDefender | Format-List }
-                '3' { Invoke-ConsoleAction -Action UninstallDefender | Format-List }
-                '4' { Invoke-ConsoleAction -Action DisableFirewall | Format-List }
-                '5' { Invoke-ConsoleAction -Action Restore | Format-List }
+                '3' { Invoke-ConsoleAction -Action DisableFirewall | Format-List }
+                '4' { Invoke-ConsoleAction -Action Restore | Format-List }
                 'S' { Get-ConsoleStatus | Format-List }
                 'H' { Show-ConsoleHelp }
-                default { Write-Host 'Choose 1-5, S, H, or 0.' -ForegroundColor Yellow }
+                default { Write-Host 'Choose 1-4, S, H, or 0.' -ForegroundColor Yellow }
             }
         } catch { Write-Host $_.Exception.Message -ForegroundColor Yellow }
         if ($choice -ne '1') { Read-Host 'Press Enter to return to the menu' | Out-Null }

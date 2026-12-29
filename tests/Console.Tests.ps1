@@ -8,6 +8,17 @@ New-Module -Name DrillConsoleTests -ArgumentList $standalone -ScriptBlock {
 
 InModuleScope DrillConsoleTests {
     Describe 'Standalone menu transactions and recovery' {
+        BeforeAll {
+            function script:New-PreviousConsoleRemovalFixture {
+                $state = Read-ConsoleState -Directory $script:ConsoleDirectory
+                $state.FeatureBefore = $script:ConsoleFeature
+                $state.FeaturePhase = 'RemovalRequested'
+                $state.FeatureBoot = $script:ConsoleBoot
+                $state.PSObject.Properties.Remove('TamperBefore')
+                Save-ConsoleState -Directory $script:ConsoleDirectory -State $state
+                $script:ConsoleFeature = [pscustomobject]@{ Installed = $false; ServiceRunning = $false; InstallState = 'Available' }
+            }
+        }
         BeforeEach {
             $script:ConsoleDirectory = Join-Path $TestDrive ([guid]::NewGuid().ToString())
             New-Item -ItemType Directory -Path $script:ConsoleDirectory | Out-Null
@@ -20,6 +31,8 @@ InModuleScope DrillConsoleTests {
             }
             $script:ConsoleFeature = [pscustomobject]@{ Installed = $true; ServiceRunning = $true; InstallState = 'Installed' }
             $script:ConsoleBoot = 'boot-one'
+            $script:ConsoleTamper = $false
+            $script:ConsoleTroubleshooting = 'Disabled'
             Mock Assert-DrillAdministrator {}
             Mock Get-DrillPlatformKind { 'Server' }
             Mock Assert-DrillFullAntivirusPlatform {}
@@ -31,7 +44,8 @@ InModuleScope DrillConsoleTests {
             Mock Initialize-DrillEventSource {}
             Mock Write-DrillRecord {}
             Mock Start-Sleep {}
-            Mock Get-MpComputerStatus { [pscustomobject]@{ IsTamperProtected = $false } }
+            Mock Get-MpComputerStatus { [pscustomobject]@{ IsTamperProtected = $script:ConsoleTamper; TroubleShootingMode = $script:ConsoleTroubleshooting } }
+            Mock Set-ConsoleTamperProtection { param($Enabled) $script:ConsoleTamper = $Enabled }
             Mock Read-DrillControl { param($Kind, $Name) $script:Controls["$Kind/$Name"] }
             Mock Set-DrillControl { param($Entry, $Value) $script:Controls["$($Entry.Kind)/$($Entry.Name)"] = $Value }
             Mock Read-DrillServerAntivirus { $script:ConsoleFeature }
@@ -44,6 +58,52 @@ InModuleScope DrillConsoleTests {
             (Invoke-ConsoleAction -Action DisableDefender).Status | Should -Be 'Blocked'
             Should -Invoke Set-DrillControl -Times 0 -Exactly
             Should -Invoke Initialize-DrillStateDirectory -Times 0 -Exactly
+            Should -Invoke Set-ConsoleTamperProtection -Times 0 -Exactly
+        }
+
+        It 'prepares Tamper Protection automatically only inside active troubleshooting mode' {
+            $script:ConsoleTamper = $true
+            $script:ConsoleTroubleshooting = 'Enabled'
+            Mock Set-ConsoleTamperProtection {
+                param($Enabled)
+                $saved = Get-Content -LiteralPath (Join-Path $script:ConsoleDirectory 'console-active.json') -Raw | ConvertFrom-Json
+                $saved.TamperBefore | Should -BeTrue
+                $script:ConsoleTamper = $Enabled
+            }
+            (Invoke-ConsoleAction -Action DisableDefender).Status | Should -Be 'Applied'
+            $script:ConsoleTamper | Should -BeFalse
+            (Invoke-ConsoleAction -Action Restore).Restored | Should -BeTrue
+            $script:ConsoleTamper | Should -BeTrue
+            $script:Controls['DefenderRealtime/Local'].Disabled | Should -BeFalse
+        }
+
+        It 'records and restores preparation without another control change' {
+            $script:ConsoleTamper = $true
+            $script:ConsoleTroubleshooting = 'Enabled'
+            (Invoke-ConsoleAction -Action PrepareDefender).Status | Should -Be 'Ready'
+            (Invoke-ConsoleAction -Action PrepareDefender).Status | Should -Be 'Ready'
+            Should -Invoke Set-DrillControl -Times 0 -Exactly
+            (Invoke-ConsoleAction -Action Restore).Restored | Should -BeTrue
+            $script:ConsoleTamper | Should -BeTrue
+        }
+
+        It 'retains the baseline and stops Defender changes when preparation fails' {
+            $script:ConsoleTamper = $true
+            $script:ConsoleTroubleshooting = 'Enabled'
+            Mock Set-ConsoleTamperProtection { throw 'Troubleshooting window expired' }
+            { Invoke-ConsoleAction -Action DisableDefender } | Should -Throw '*Preparation failed*'
+            Should -Invoke Set-DrillControl -Times 0 -Exactly
+            (Read-ConsoleState -Directory $script:ConsoleDirectory).TamperBefore | Should -BeTrue
+        }
+
+        It 'keeps recovery incomplete when recorded Tamper Protection cannot be restored' {
+            $script:ConsoleTamper = $true
+            $script:ConsoleTroubleshooting = 'Enabled'
+            Invoke-ConsoleAction -Action DisableDefender
+            Mock Set-ConsoleTamperProtection { throw 'Management policy requires attention' }
+            (Invoke-ConsoleAction -Action Restore).Status | Should -Be 'RestoreIncomplete'
+            $script:Controls['DefenderRealtime/Local'].Disabled | Should -BeFalse
+            Test-Path (Join-Path $script:ConsoleDirectory 'console-active.json') | Should -BeTrue
         }
 
         It 'can disable the firewall while Tamper Protection is on' {
@@ -91,16 +151,15 @@ InModuleScope DrillConsoleTests {
             Test-Path (Join-Path $script:ConsoleDirectory 'console-active.json') | Should -BeTrue
         }
 
-        It 'does not attempt a Server feature uninstall on Windows client' {
-            Mock Get-DrillPlatformKind { 'Client' }
-            (Invoke-ConsoleAction -Action UninstallDefender).Status | Should -Be 'Unsupported'
+        It 'rejects the removed uninstall action before any change' {
+            { Invoke-ConsoleAction -Action UninstallDefender } | Should -Throw '*ValidateSet*'
             Should -Invoke Remove-DrillServerAntivirus -Times 0 -Exactly
             Should -Invoke Initialize-DrillStateDirectory -Times 0 -Exactly
         }
 
         It 'reinstalls a removed feature and requires a subsequent boot before final restore' {
             Invoke-ConsoleAction -Action DisableFirewall
-            (Invoke-ConsoleAction -Action UninstallDefender).Status | Should -Be 'RestartRequired'
+            New-PreviousConsoleRemovalFixture
             (Invoke-ConsoleAction -Action Restore).Status | Should -Be 'RestartRequired'
             Should -Invoke Install-ConsoleDefenderFeature -Times 0 -Exactly
             $script:Controls['Firewall/Private'].Enabled | Should -Be 'True'
@@ -114,7 +173,7 @@ InModuleScope DrillConsoleTests {
 
         It 'restores the original real-time preference after a Server reinstall' {
             Invoke-ConsoleAction -Action DisableDefender
-            Invoke-ConsoleAction -Action UninstallDefender
+            New-PreviousConsoleRemovalFixture
             $script:ConsoleBoot = 'boot-two'
             Invoke-ConsoleAction -Action Restore
             $script:ConsoleBoot = 'boot-three'
@@ -123,7 +182,7 @@ InModuleScope DrillConsoleTests {
         }
 
         It 'retains the baseline when feature installation fails' {
-            Invoke-ConsoleAction -Action UninstallDefender
+            New-PreviousConsoleRemovalFixture
             $script:ConsoleBoot = 'boot-two'
             Mock Install-ConsoleDefenderFeature { throw 'Component source unavailable' }
             $result = Invoke-ConsoleAction -Action Restore
@@ -161,11 +220,12 @@ InModuleScope DrillConsoleTests {
         }
 
         It 'makes no writes for preview actions' {
-            foreach ($action in @('DisableDefender', 'UninstallDefender', 'DisableFirewall', 'Restore')) {
+            foreach ($action in @('PrepareDefender', 'DisableDefender', 'DisableFirewall', 'Restore')) {
                 Invoke-ConsoleAction -Action $action -WhatIf
             }
             Should -Invoke Initialize-DrillStateDirectory -Times 0 -Exactly
             Should -Invoke Set-DrillControl -Times 0 -Exactly
+            Should -Invoke Set-ConsoleTamperProtection -Times 0 -Exactly
         }
 
         It 'rejects a baseline copied from another machine' {
@@ -173,6 +233,66 @@ InModuleScope DrillConsoleTests {
             Mock Get-DrillMachineId { 'another-machine' }
             { Invoke-ConsoleAction -Action Restore } | Should -Throw '*does not match*'
             Should -Invoke Set-DrillControl -Times 3 -Exactly
+        }
+    }
+
+    Describe 'Supported Tamper Protection adapter' {
+        BeforeAll {
+            function script:Set-MpPreference {
+                [CmdletBinding()]
+                param([bool]$DisableTamperProtection)
+                throw 'Set-MpPreference must be mocked in tests.'
+            }
+        }
+        BeforeEach {
+            $script:TamperAdapterState = $true
+            $script:TamperAdapterMode = 'Enabled'
+            Mock Get-MpComputerStatus { [pscustomobject]@{ IsTamperProtected = $script:TamperAdapterState; TroubleShootingMode = $script:TamperAdapterMode } }
+            Mock Get-Command { [pscustomobject]@{ Parameters = @{ DisableTamperProtection = $true } } } -ParameterFilter { $Name -eq 'Set-MpPreference' }
+            Mock Set-MpPreference { param($DisableTamperProtection) $script:TamperAdapterState = -not $DisableTamperProtection }
+            Mock Start-Sleep {}
+        }
+
+        It 'uses the supported parameter and verifies its effective result' {
+            Set-ConsoleTamperProtection -Enabled $false
+            $script:TamperAdapterState | Should -BeFalse
+            Should -Invoke Set-MpPreference -Times 1 -Exactly -ParameterFilter { $DisableTamperProtection -eq $true }
+        }
+
+        It 'refuses changes outside the management troubleshooting window' {
+            $script:TamperAdapterMode = 'Disabled'
+            { Set-ConsoleTamperProtection -Enabled $false } | Should -Throw '*not active*'
+            Should -Invoke Set-MpPreference -Times 0 -Exactly
+        }
+
+        It 'does not infer an active window from missing status metadata' {
+            Mock Get-MpComputerStatus { [pscustomobject]@{ IsTamperProtected = $true } }
+            { Set-ConsoleTamperProtection -Enabled $false } | Should -Throw '*not active*'
+            Should -Invoke Set-MpPreference -Times 0 -Exactly
+        }
+
+        It 'reports an unsupported Defender version without attempting a fallback' {
+            Mock Get-Command { [pscustomobject]@{ Parameters = @{} } } -ParameterFilter { $Name -eq 'Set-MpPreference' }
+            { Set-ConsoleTamperProtection -Enabled $false } | Should -Throw '*does not expose*'
+            Should -Invoke Set-MpPreference -Times 0 -Exactly
+        }
+
+        It 'rejects a successful command when protection stays on' {
+            Mock Set-MpPreference {}
+            { Set-ConsoleTamperProtection -Enabled $false } | Should -Throw '*did not reach*'
+        }
+
+        It 'restores protection during the active window' {
+            $script:TamperAdapterState = $false
+            Set-ConsoleTamperProtection -Enabled $true
+            Should -Invoke Set-MpPreference -Times 1 -Exactly -ParameterFilter { $DisableTamperProtection -eq $false }
+            $script:TamperAdapterState | Should -BeTrue
+        }
+
+        It 'accepts protection already restored by policy after expiration' {
+            $script:TamperAdapterMode = 'Disabled'
+            Set-ConsoleTamperProtection -Enabled $true
+            Should -Invoke Set-MpPreference -Times 0 -Exactly
         }
     }
 
@@ -223,6 +343,7 @@ InModuleScope DrillConsoleTests {
             $script:DisplayState = [pscustomobject]@{
                 OperatingSystem = 'Windows 11 Lab'; IsAdministrator = $true
                 RealtimeProtection = 'On'; TamperProtection = 'On'
+                TroubleshootingMode = 'Disabled'
                 DefenderFeature = 'Built into Windows client; full removal unavailable'
                 Firewall = 'Domain=True Private=True Public=True'; Recovery = 'No recorded changes'
             }
@@ -233,11 +354,12 @@ InModuleScope DrillConsoleTests {
             Mock Invoke-ConsoleAction {}
         }
 
-        It 'shows all five requested actions and accurate protection labels' {
+        It 'shows four actions with no uninstall menu' {
             $text = Get-ConsoleMenuText -Status $script:DisplayState
-            foreach ($number in 1..5) { $text | Should -Match "\[$number\]" }
+            foreach ($number in 1..4) { $text | Should -Match "\[$number\]" }
             $text | Should -Match 'Tamper On'
             $text | Should -Match 'Disable Defender real-time'
+            $text | Should -Not -Match 'Uninstall|\[5\]'
         }
 
         It 'exits without making a configuration change' {
@@ -246,13 +368,38 @@ InModuleScope DrillConsoleTests {
             Should -Invoke Invoke-ConsoleAction -Times 0 -Exactly
         }
 
-        It 'opens Windows Security only when the operator selects it' {
+        It 'opens Windows Security automatically when interactive preparation is blocked' {
             $script:Answers = New-Object 'System.Collections.Generic.Queue[string]'
-            $script:Answers.Enqueue('O'); $script:Answers.Enqueue('0')
+            $script:Answers.Enqueue('0')
             Mock Read-Host { $script:Answers.Dequeue() }
             Show-ConsolePreparation -Interactive
             Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter { $FilePath -eq 'windowsdefender:' -and $WindowStyle -eq 'Normal' }
             Should -Invoke Invoke-ConsoleAction -Times 0 -Exactly
+        }
+
+        It 'automatically prepares an active troubleshooting window' {
+            $script:DisplayState.TroubleshootingMode = 'Enabled'
+            Mock Read-Host { '0' }
+            Mock Invoke-ConsoleAction { $script:DisplayState.TamperProtection = 'Off'; [pscustomobject]@{ Status = 'Ready' } }
+            Show-ConsolePreparation -Interactive
+            Should -Invoke Invoke-ConsoleAction -Times 1 -Exactly -ParameterFilter { $Action -eq 'PrepareDefender' }
+            Should -Invoke Start-Process -Times 0 -Exactly
+        }
+
+        It 'keeps noninteractive diagnostics read only' {
+            $script:DisplayState.TroubleshootingMode = 'Enabled'
+            Show-ConsolePreparation
+            Should -Invoke Invoke-ConsoleAction -Times 0 -Exactly
+            Should -Invoke Start-Process -Times 0 -Exactly
+        }
+
+        It 'routes the new firewall and restore menu numbers correctly' {
+            $script:Answers = New-Object 'System.Collections.Generic.Queue[string]'
+            foreach ($answer in @('3', '', '4', '', '0')) { $script:Answers.Enqueue($answer) }
+            Mock Read-Host { $script:Answers.Dequeue() }
+            Start-LabConsole
+            Should -Invoke Invoke-ConsoleAction -Times 1 -Exactly -ParameterFilter { $Action -eq 'DisableFirewall' }
+            Should -Invoke Invoke-ConsoleAction -Times 1 -Exactly -ParameterFilter { $Action -eq 'Restore' }
         }
     }
 }

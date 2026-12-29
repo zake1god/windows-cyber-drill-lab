@@ -5,9 +5,9 @@
 [![PowerShell validation](https://github.com/zake1god/windows-cyber-drill-lab/actions/workflows/test.yml/badge.svg)](https://github.com/zake1god/windows-cyber-drill-lab/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Run [Windows-Cyber-Drill.ps1](Windows-Cyber-Drill.ps1) as a single, self-contained file. Choose preparation, Defender real-time disablement, Server Defender removal, firewall disablement, or recovery from one keyboard menu. The console displays actual protection status and retains original settings across successive actions.
+Run [Windows-Cyber-Drill.ps1](Windows-Cyber-Drill.ps1) as a single, self-contained file. Choose preparation, Defender real-time disablement, firewall disablement, or recovery from one keyboard menu. The console displays actual protection status and retains original settings across successive actions.
 
-Use a disposable, isolated VM with a pre-drill recovery snapshot and hypervisor console access. Disabling or uninstalling protection reduces security. The tool does not create VM snapshots or verify network isolation.
+Use a disposable, isolated VM with a pre-drill recovery snapshot and hypervisor console access. Disabling protection reduces security. The tool does not create VM snapshots or verify network isolation.
 
 ## Quick start
 
@@ -32,18 +32,17 @@ Keep the launcher beside `Windows-Cyber-Drill.ps1`. The PowerShell file contains
 ======================================================================
  [1] Prepare and troubleshoot       - Tamper Protection and prerequisites
  [2] Disable Defender real-time     - Windows 10/11 and Windows Server
- [3] Uninstall Defender Antivirus   - Windows Server feature removal
- [4] Disable Windows Firewall       - Domain, Private, and Public
- [5] Restore all recorded changes   - Includes Server feature reinstall
+ [3] Disable Windows Firewall       - Domain, Private, and Public
+ [4] Restore all recorded changes   - Recover the saved baseline
 
  [S] Check current status
  [H] Help and platform support
  [0] Exit
 ----------------------------------------------------------------------
-Choose a menu option using your keyboard [1,2,3,4,5,S,H,0]:
+Choose a menu option using your keyboard [1,2,3,4,S,H,0]:
 ```
 
-Select **1** to check prerequisites, then choose the required action. You can select **2** and **4** in succession; **5** restores both from their original baseline. Opening the menu does not disable anything.
+Select **1** to prepare Defender, then choose the required action. You can select **2** and **3** in succession; **4** restores both from their original baseline. Opening the main menu does not disable anything. The uninstall menu and `UninstallDefender` action have been removed.
 
 ### Script execution and downloaded files
 
@@ -55,31 +54,32 @@ After you review the code, the optional `.cmd` launcher unblocks only the adjace
 
 | Option | Windows 10/11 | Windows Server 2022/2025 |
 | --- | --- | --- |
-| **1 - Prepare** | Check elevation, execution policy, and Tamper Protection; open Windows Security and refresh status | Same checks; use management controls when the settings UI is unavailable |
+| **1 - Prepare** | Check prerequisites; prepare Tamper Protection in an active troubleshooting window, or open Windows Security | Same behavior; use management controls when the settings UI is unavailable |
 | **2 - Disable Defender real-time** | Disable and verify real-time protection | Same behavior when Defender is installed and active |
-| **3 - Uninstall Defender** | Returns `Unsupported`; no client removal method is implemented | Remove the `Windows-Defender` feature; reboot required |
-| **4 - Disable firewall** | Disable and verify Domain, Private, and Public profiles | Same behavior |
-| **5 - Restore** | Restore recorded local values | Restore values and reinstall a Defender feature removed through this tool |
+| **3 - Disable firewall** | Disable and verify Domain, Private, and Public profiles | Same behavior |
+| **4 - Restore** | Restore recorded local values, including automatic Tamper Protection changes | Same behavior; also recover feature removals recorded by earlier versions |
 
 These are implementation targets. Automated tests mock security changes; live acceptance on your Windows build, policies, and collector is still required. Third-party antivirus products are not disabled or uninstalled.
 
 ### Tamper Protection
 
-Option **1** provides **[O] Open Windows Security**, **[R] Refresh status**, and **[0] Back**. On an unmanaged disposable VM, use **Windows Security > Virus & threat protection > Manage settings > Tamper Protection > Off**, then refresh. On a managed device, use its authorized management policy or Defender troubleshooting window.
+**Run as administrator is not enough to change Tamper Protection during normal operation.** Microsoft's supported PowerShell route requires an active Defender for Endpoint troubleshooting window. See [configuration requirements](https://learn.microsoft.com/en-us/defender-endpoint/tamper-protection-windows-configure) and the [troubleshooting workflow](https://learn.microsoft.com/en-us/defender-endpoint/troubleshooting-mode-enable).
 
-The console cannot force Tamper Protection off through ordinary PowerShell. Protected changes can be ignored even when a command appears to succeed. See [Microsoft's configuration guidance](https://learn.microsoft.com/en-us/defender-endpoint/tamper-protection-windows-configure). Option **4** is independent of Tamper Protection. Restore manually changed Tamper Protection through the UI or management policy after the exercise.
+When `TroubleShootingMode` is `Enabled`, interactive option **1** automatically requests a temporary Tamper Protection change through `Set-MpPreference`, records the original value, and checks `IsTamperProtected`. Option **2** performs the same preparation before changing real-time protection. Unknown mode, an unavailable parameter, or failed verification does not count as success.
 
-### Real-time disablement versus feature removal
+Otherwise, option **1** opens Windows Security. On an unmanaged VM, select **Virus & threat protection > Manage settings > Tamper Protection > Off**. For an enrolled device, **M** opens the Defender portal; an authorized administrator must enable troubleshooting mode for that device. **R** refreshes and retries preparation, **O** reopens Windows Security, and **0** returns to the menu. Local elevation cannot activate the management window.
+
+This is temporary preparation. Management-window expiry can restore policy values. Option **4** restores changes recorded by the console; manual changes still need UI or policy recovery. Option **3** works independently of Tamper Protection.
+
+### Defender real-time behavior
 
 Option **2** changes real-time protection only. Windows or policy can re-enable it; it does not establish permanent full antivirus disablement, including on Windows 10/11 snapshots. Defender must be active and Tamper Protection must permit the change. Legacy [`DisableAntiSpyware` and `DisableAntivirus` settings](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/security-malware-windows-defender-disableantispyware) are removed or ignored in modern configurations.
 
-Option **3** uses `Uninstall-WindowsFeature -Name Windows-Defender` on Server, retains the component payload, and never restarts automatically. After `RestartRequired`, reboot and use **S** to inspect the feature and `WinDefend` service. A submitted removal or unavailable Defender provider does not prove removal completed. Microsoft documents [Server removal](https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-compatibility) and [installation and verification](https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-windows-server-configure).
-
 ## Recovery
 
-Select **5** to restore every recorded setting. Original values are retained when you repeat or combine actions. A control already disabled before the drill remains disabled after restore.
+Select **4** to restore every recorded setting. Original values are retained when you repeat or combine actions. A control already disabled before the drill remains disabled after restore. Recorded Tamper Protection is restored after the other controls, or verified as already restored by policy. If this cannot be verified, recovery remains incomplete and retains the baseline.
 
-For a Server uninstall, complete the removal reboot first. Option **5** then installs `Windows-Defender`, requests a reboot, and keeps the baseline. After reboot, select **5** again to verify the feature/service and restore any recorded real-time preference. A failed installation may require a matching Windows component source or a policy correction. Firewall and earlier UAC settings are restored even when Defender recovery is incomplete.
+For a Server uninstall recorded by an earlier version, complete the removal reboot first. Option **4** then installs `Windows-Defender`, requests a reboot, and keeps the baseline. After reboot, select **4** again to verify the feature/service and restore any recorded real-time preference. A failed installation may require a matching Windows component source or a policy correction. Firewall and earlier UAC settings are restored even when Defender recovery is incomplete. See Microsoft's [installation and verification guidance](https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-windows-server-configure).
 
 Restore includes baselines created by earlier repository scripts. It does not restore manually changed Tamper Protection, antivirus history, unrecorded settings, or attack side effects. Revert the pre-drill VM snapshot for complete system recovery.
 
@@ -94,13 +94,13 @@ State resides in `%ProgramData%\WindowsCyberDrill`, restricted to SYSTEM and loc
 | `journal.jsonl` | UTC configuration records and run IDs |
 | `operation.lock` | Prevent concurrent mutations |
 
-Evidence remains after restore. Incomplete recovery retains the active baseline. Earlier profile commands cannot mutate settings while a console baseline is active; use **5** first.
+Evidence remains after restore. Incomplete recovery retains the active baseline. Earlier profile commands cannot mutate settings while a console baseline is active; use **4** first.
 
 ## Telemetry
 
 Configure and enroll your collector before changing controls. The console preserves Event Log, audit policy, PowerShell logging, Sysmon, and forwarding configuration. Application events from provider `WindowsCyberDrill`, ID **1000**, record configuration activity.
 
-Defender removal also removes antivirus telemetry and can affect engine-dependent XDR capabilities. Verify the remaining functionality after reboot. Microsoft documents these [antivirus dependencies](https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-compatibility#how-microsoft-defender-antivirus-affects-defender-for-endpoint-functionality).
+A VM prepared through an earlier Defender-removal profile loses antivirus telemetry and can lose engine-dependent XDR capabilities. Verify the remaining functionality after reboot. Microsoft documents these [antivirus dependencies](https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-compatibility#how-microsoft-defender-antivirus-affects-defender-for-endpoint-functionality).
 
 For an optional ingestion marker using only the standalone file, load its functions without opening the menu, then emit the marker:
 
@@ -124,13 +124,13 @@ The standalone file accepts explicit actions:
 ```powershell
 .\Windows-Cyber-Drill.ps1 -Action Status
 .\Windows-Cyber-Drill.ps1 -Action Prepare
+.\Windows-Cyber-Drill.ps1 -Action PrepareDefender -WhatIf
 .\Windows-Cyber-Drill.ps1 -Action DisableDefender -WhatIf
 .\Windows-Cyber-Drill.ps1 -Action DisableFirewall -WhatIf
-.\Windows-Cyber-Drill.ps1 -Action UninstallDefender -WhatIf
 .\Windows-Cyber-Drill.ps1 -Action Restore
 ```
 
-`-WhatIf` previews mutation without establishing platform compatibility. Inspect statuses such as `Blocked`, `Unsupported`, `RestartRequired`, or `RestoreIncomplete`; invocation alone does not prove success.
+`Prepare` is read-only. `PrepareDefender` requests the supported temporary Tamper Protection change when its prerequisites are met. `-WhatIf` previews mutation without establishing compatibility. Inspect statuses such as `Blocked`, `Ready`, `RestartRequired`, or `RestoreIncomplete`; invocation alone does not prove success.
 
 Earlier scripts remain available for existing workflows. Their UAC and checkpoint behavior is documented in [legacy profiles](docs/LEGACY-PROFILES.md). The new menu does not introduce UAC changes, but can restore UAC values saved by an earlier All profile.
 

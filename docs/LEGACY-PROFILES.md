@@ -1,6 +1,6 @@
 # Earlier script profiles
 
-The [standalone menu](../README.md#quick-start) is the primary entry point. Earlier scripts remain for existing automation and explicit UAC/checkpoint workflows. Use one workflow at a time. A console-owned baseline blocks earlier mutating commands until console option **5** completes recovery.
+The [standalone menu](../README.md#quick-start) is the primary entry point. Earlier scripts remain for existing automation and explicit UAC/checkpoint workflows. Use one workflow at a time. A console-owned baseline blocks earlier mutating commands until console option **4** completes recovery.
 
 ## Preparation and commands
 
@@ -56,7 +56,7 @@ This verifier reads earlier profile state. It does not verify actions created by
 
 ## Recovery and migration
 
-Console option **5** imports earlier `active.json` or `snapshot-profile.json` baselines, restores recorded values, and can reinstall the Server Defender feature. After reinstall, reboot and select **5** again. Earlier baselines remain until successful recovery, then are archived. Revert the pre-drill snapshot for complete VM recovery.
+Console option **4** imports earlier `active.json` or `snapshot-profile.json` baselines, restores recorded values, and can reinstall the Server Defender feature. After reinstall, reboot and select **4** again. Earlier baselines remain until successful recovery, then are archived. Revert the pre-drill snapshot for complete VM recovery.
 
 The older restore command remains available for client All/Antivirus, Firewall, and advanced reversible changes:
 
@@ -64,7 +64,7 @@ The older restore command remains available for client All/Antivirus, Firewall, 
 .\scripts\Configure-Lab.ps1 -Mode Restore
 ```
 
-That command does not reinstall Server features and rejects persistent Server profiles. Use console **5** or VM snapshot recovery for those profiles. It also rejects a console-owned active baseline.
+That command does not reinstall Server features and rejects persistent Server profiles. Use console **4** or VM snapshot recovery for those profiles. It also rejects a console-owned active baseline.
 
 The advanced interface defaults to read-only audit:
 

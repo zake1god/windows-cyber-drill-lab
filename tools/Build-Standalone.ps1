@@ -12,7 +12,7 @@ $header = @'
 # Generated from the repository sources. This file runs independently.
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [ValidateSet('Menu', 'Status', 'Prepare', 'DisableDefender', 'UninstallDefender', 'DisableFirewall', 'Restore')]
+    [ValidateSet('Menu', 'Status', 'Prepare', 'PrepareDefender', 'DisableDefender', 'DisableFirewall', 'Restore')]
     [string]$Action = 'Menu',
     [switch]$NoRun
 )
