@@ -4,7 +4,7 @@ param()
 $ErrorActionPreference = 'Stop'
 Import-Module Pester -RequiredVersion 5.7.1 -Force
 $config = New-PesterConfiguration
-$config.Run.Path = Join-Path $PSScriptRoot 'WindowsCyberDrill.Tests.ps1'
+$config.Run.Path = $PSScriptRoot
 $config.Run.PassThru = $true
 $config.Output.Verbosity = 'Detailed'
 $result = Invoke-Pester -Configuration $config

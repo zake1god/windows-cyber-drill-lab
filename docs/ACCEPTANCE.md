@@ -12,10 +12,12 @@ Copy this template into your private exercise evidence directory. Do not commit 
 | Baseline audit result | |
 | Pre-drill MarkerId and collector arrival time | |
 | Apply RunId and verified effective state | |
+| Persistent profile: pre/post boot identity and checkpoint verification result | |
+| Persistent profile: Defender feature install state and WinDefend service state | |
 | Native event IDs and timestamps observed | |
 | SIEM analytic or XDR investigation outcome | |
 | Mid-exercise state and policy refresh observations | |
-| Restore result and post-restore audit | |
+| Reversible Restore or pre-drill snapshot recovery result and subsequent audit | |
 | Post-drill MarkerId and collector arrival time | |
 | Snapshot reversion or rebuild result | |
 | Limitations, missing data, and follow-up | |

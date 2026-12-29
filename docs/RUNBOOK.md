@@ -16,9 +16,11 @@ Run Audit and Test-LabTelemetry, then generate a marker. Record its GUID and con
 
 ## 3. Apply one planned scenario
 
-Preview with `-WhatIf`, then Apply with explicit controls, the VM hostname, and snapshot reference. Preserve the returned RunId and the journal. Each control is verified against the observed state immediately after its setter returns, with a short retry window.
+Choose one direct script: `Disable-All.ps1`, `Disable-Firewall.ps1`, or `Disable-Antivirus.ps1`. Each accepts `-WhatIf` and an optional recovery `-SnapshotReference`. Preserve the returned RunId and the journal. The direct Firewall profile always selects Domain, Private, and Public. All adds the UAC administrator consent setting and full antivirus feature removal.
 
-For Defender, the supported precondition is active mode with a lab management configuration that permits real-time monitoring changes. Tamper Protection causes preflight to stop. Consult Microsoft's [always-on protection guidance](https://learn.microsoft.com/en-us/defender-endpoint/configure-real-time-protection-microsoft-defender-antivirus) and your lab administrator's troubleshooting policy.
+All and Antivirus require Windows Server 2022/2025 and use documented feature removal. They reject Windows 10/11 before changing settings. Tamper Protection causes preflight to stop. Resolve the approved lab management policy before proceeding. The older advanced `DefenderRealtime` scenario is a real-time-only control and is unsuitable as proof of persistent antivirus disablement.
+
+For feature removal, restart the VM when `RestartRequired` is returned. Run `Test-LabCheckpoint.ps1` after reboot. It requires a completed profile receipt, a changed boot identity, an absent Defender feature, and an inactive or absent `WinDefend` service. It also checks the selected firewall and UAC state. Create the exercise checkpoint only after verification succeeds. Keep the pre-drill recovery snapshot separately.
 
 The UAC scenario changes the administrator consent policy described in [Microsoft's UAC configuration reference](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/settings-and-configuration). The script verifies the registry setting; interactive elevation behavior still needs a VM acceptance check.
 
@@ -26,11 +28,13 @@ The UAC scenario changes the administrator consent policy described in [Microsof
 
 Record UTC start/end times, hostname, RunId, MarkerId, native events, and analyst observations. Confirm both event arrival and the intended rule or investigation outcome. A custom marker establishes pipeline delivery only. A log record is not proof that an analytic fired or that an attack succeeded.
 
-Audit periodically. Defender or central policy may restore settings during the exercise. The toolkit reports the immediate state and does not continually reapply weakened settings.
+Audit periodically. Central policy or subsequent servicing can change settings during the exercise. The toolkit verifies the observed state and does not continually reapply weakened settings. With full antivirus removal, Defender Antivirus detections are no longer available; validate the remaining collection and XDR capabilities independently.
 
 ## 5. Restore and close
 
-Run Restore from an elevated Windows PowerShell session. Restore attempts every recorded control even if one fails. The baseline stays active until all settings and their observed effective states match the baseline.
+For All or Antivirus, revert the pre-drill VM snapshot to recover the complete system baseline. The reversible Restore command rejects these profiles because it does not reinstall the antivirus feature.
+
+For Firewall or an advanced reversible configuration, run `Configure-Lab.ps1 -Mode Restore` from an elevated Windows PowerShell session. Restore attempts every recorded control even if one fails. Its baseline stays active until all selected settings match their recorded state.
 
 Run Audit and generate another marker. Save a sanitized acceptance record. Revert the VM snapshot after attack execution and before returning the machine to shared use.
 
@@ -39,10 +43,14 @@ Run Audit and generate another marker. Save a sanitized acceptance record. Rever
 | Situation | Response |
 | --- | --- |
 | Tamper Protection or managed policy blocks Apply | Resolve the approved lab policy or troubleshooting window; retry after confirming the intended state |
-| Apply fails after a partial change | Inspect the error, run Restore, and verify every control; automatic rollback is best effort |
-| Process killed or VM restarted | Run Restore from the VM console; no watchdog or scheduled restore is installed |
+| Persistent profile fails after a partial change | Firewall/UAC rollback is attempted; revert the pre-drill VM snapshot to recover feature servicing |
+| Reversible Apply fails after a partial change | Inspect the error, run Restore, and verify every control; automatic rollback is best effort |
+| Process killed during feature removal | Revert the pre-drill VM snapshot; an incomplete run cannot pass checkpoint verification |
+| Process killed during a reversible drill | Run Restore from the VM console; no watchdog or scheduled restore is installed |
+| Full antivirus profile invoked on Windows 10/11 | The command rejects the platform before changing settings; use Firewall on client editions |
+| Checkpoint verification requests a reboot | Restart the VM to complete server feature removal, then verify again |
 | Another operation holds the lock | Wait for it to finish; do not start concurrent runs |
-| Active baseline already exists | Restore the previous baseline first |
+| Active baseline already exists | Restore a reversible baseline or revert the recovery snapshot for a persistent profile |
 | Restore cannot match effective policy | Resolve the policy conflict and retry Restore, or revert the VM snapshot |
 | Baseline missing, malformed, or from another machine | Recover the correct baseline through your lab backup process or revert the VM snapshot |
 | Application events missing but local journal exists | Check source registration, agent collection filters, channel access, transport, and collector indexing |

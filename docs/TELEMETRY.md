@@ -18,6 +18,8 @@ Microsoft documents Defender [5001 and 5007](https://learn.microsoft.com/en-us/d
 
 The toolkit inspects channels and emits markers. It does not enable audit policies, install Sysmon, enroll agents, create WEF subscriptions, or modify collection services. Configure these through the lab's normal management process. This keeps telemetry settings available throughout Apply and Restore.
 
+The All and Antivirus profiles remove the Windows Server Defender Antivirus feature. Its subsequent antivirus detections and associated protection are therefore unavailable. An XDR agent is not explicitly uninstalled, but engine-dependent capabilities can be lost. Recheck agent health, events, and collector delivery after reboot. Microsoft's [compatibility guidance](https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-compatibility#how-microsoft-defender-antivirus-affects-defender-for-endpoint-functionality) describes antivirus dependencies. Firewall-only and real-time-only exercises produce different telemetry from full feature removal.
+
 ## Winlogbeat
 
 Use [examples/winlogbeat.example.yml](../examples/winlogbeat.example.yml) as a starting point for a dedicated lab agent. It collects the channels above and sends them to Elasticsearch over HTTPS using an API key from the Winlogbeat keystore. Set `ELASTICSEARCH_HOST` to a collector URL, such as `https://siem.lab.example:9200`, and `ELASTICSEARCH_API_KEY` to the `id:api_key` value using `winlogbeat keystore add`.
@@ -54,6 +56,6 @@ Custom Application markers are not automatically forwarded by every XDR product.
 3. Search your collector for that exact MarkerId and hostname within the expected ingestion window.
 4. Record the arrival timestamp, dataset/table, and latency.
 5. After Apply, correlate the RunId in event 1000 with native configuration events and the relevant analytic result.
-6. Repeat the marker check after Restore.
+6. Repeat the marker check after reboot/checkpoint verification and after recovery.
 
 `IngestionVerified` deliberately returns `false`: the local script has no collector connection and cannot prove remote ingestion. Complete [ACCEPTANCE.md](ACCEPTANCE.md) with observed results. Configuration changes, policy-blocked attempts, and detection alerts are separate outcomes.

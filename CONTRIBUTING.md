@@ -2,7 +2,7 @@
 
 Contributions should improve repeatable lab preparation, reliable recovery, or observable exercise outcomes.
 
-For a new control, document the exact setting, supported target, required policy, expected telemetry, and restore behavior. Add tests for partial setter failures and effective-state mismatch. Every change needs a baseline captured before mutation and a restore path for both existing and absent values where applicable.
+For a new control, document the exact setting, supported target, required policy, expected telemetry, and recovery behavior. Add tests for partial setter failures and effective-state mismatch. Every change needs a baseline captured before mutation. Reversible controls need a restore path for existing and absent values. Persistent feature-removal profiles must document VM snapshot recovery, test reboot-aware verification, and never report a pending change as checkpoint-ready.
 
 Keep event logging and collection operational. Use documented administration interfaces. Do not add protection bypasses, hidden execution, embedded credentials, or code that runs an exercise automatically when imported.
 
