@@ -1,112 +1,115 @@
 # Windows Cyber Drill Lab
 
-**Windows lab profiles and checkpoint verification for cyber ranges, purple teams, and SIEM/XDR validation.**
+**A standalone PowerShell console for Windows lab preparation, Defender and firewall controls, recovery, and SIEM/XDR validation.**
 
 [![PowerShell validation](https://github.com/zake1god/windows-cyber-drill-lab/actions/workflows/test.yml/badge.svg)](https://github.com/zake1god/windows-cyber-drill-lab/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Prepare an isolated Windows VM, apply one security-control profile, and verify its resulting state. All three profiles run on Windows 10/11 and Windows Server, with different Defender capabilities: Windows client changes real-time protection, while Windows Server removes the antivirus feature. Only the Server removal path verifies a persistent antivirus-disabled checkpoint after reboot.
+Run [Windows-Cyber-Drill.ps1](Windows-Cyber-Drill.ps1) as a single, self-contained file. Choose preparation, Defender real-time disablement, Server Defender removal, firewall disablement, or recovery from one keyboard menu. The console displays actual protection status and retains original settings across successive actions.
 
-Keep a separate pre-drill recovery snapshot and hypervisor console access. These scripts configure the guest OS; they do not create hypervisor snapshots or verify network isolation.
+Use a disposable, isolated VM with a pre-drill recovery snapshot and hypervisor console access. Disabling or uninstalling protection reduces security. The tool does not create VM snapshots or verify network isolation.
 
 ## Quick start
 
-Open **64-bit Windows PowerShell 5.1 as Administrator** inside the lab VM. If you already downloaded and extracted the GitHub ZIP, use that extracted repository; cloning again is unnecessary. Otherwise, clone it, or run `git pull` in an existing Git checkout:
+Download and extract the [latest repository ZIP](https://github.com/zake1god/windows-cyber-drill-lab/archive/refs/heads/main.zip), or update your Git checkout. Open **64-bit Windows PowerShell 5.1 as Administrator** in the extracted repository root, then run:
 
 ```powershell
-git clone https://github.com/zake1god/windows-cyber-drill-lab.git
-Set-Location windows-cyber-drill-lab
+.\Windows-Cyber-Drill.cmd
 ```
 
-**Prepare script execution with one launcher.** After reviewing the downloaded code, run this from the repository root:
+This short launcher handles the common **"running scripts is disabled on this system"** case and opens the menu. You can also right-click `Windows-Cyber-Drill.cmd` and choose **Run as administrator**.
+
+Keep the launcher beside `Windows-Cyber-Drill.ps1`. The PowerShell file contains all runtime functions; it does not require `src`, `scripts`, or any repository module. If script execution is already allowed, run the single PowerShell file directly:
 
 ```powershell
-.\scripts\Prepare-Lab.cmd
+.\Windows-Cyber-Drill.ps1
 ```
 
-If your prompt is already inside the `scripts` folder, use:
+```text
+======================================================================
+                      WINDOWS CYBER DRILL LAB
+                     Configuration and Recovery
+======================================================================
+ [1] Prepare and troubleshoot       - Tamper Protection and prerequisites
+ [2] Disable Defender real-time     - Windows 10/11 and Windows Server
+ [3] Uninstall Defender Antivirus   - Windows Server feature removal
+ [4] Disable Windows Firewall       - Domain, Private, and Public
+ [5] Restore all recorded changes   - Includes Server feature reinstall
 
-```powershell
-.\Prepare-Lab.cmd
+ [S] Check current status
+ [H] Help and platform support
+ [0] Exit
+----------------------------------------------------------------------
+Choose a menu option using your keyboard [1,2,3,4,5,S,H,0]:
 ```
 
-The launcher runs [Prepare-Lab.ps1](scripts/Prepare-Lab.ps1), unblocks the repository scripts and module, and leaves a **new PowerShell session** open at the repository root. Continue with the profile commands in that prepared prompt. It inherits administrator privileges from the terminal you started it in. The preparation itself does not run a disable profile.
+Select **1** to check prerequisites, then choose the required action. You can select **2** and **4** in succession; **5** restores both from their original baseline. Opening the menu does not disable anything.
 
-A `.cmd` entry point is necessary when `.ps1` loading is blocked: the PowerShell preparation file cannot start itself in that state. The launcher selects 64-bit Windows PowerShell, requests `RemoteSigned` for its child process, and loads the preparation file. It does not change the `CurrentUser` or `LocalMachine` execution policy. Typing `exit` returns to the original shell, whose policy is unchanged. Run the launcher again after opening a new terminal or rebooting. Microsoft documents [session execution policy](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1) and the [`-NoExit` startup option](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_powershell_exe?view=powershell-5.1).
+### Script execution and downloaded files
 
-If preparation reports a policy override or scripts are still blocked, inspect:
+After you review the code, the optional `.cmd` launcher unblocks only the adjacent PowerShell file and requests `RemoteSigned` for its child process. It leaves user and machine execution policies unchanged. A blocked `.ps1` cannot bootstrap itself, which is why the loading helper uses `.cmd`.
 
-```powershell
-Get-ExecutionPolicy -List
-```
+`MachinePolicy` and `UserPolicy` take precedence. If an effective governing policy requires `Restricted` or `AllSigned`, the launcher reports the block. Use an approved lab policy or a signed distribution. Inspect precedence with `Get-ExecutionPolicy -List`. See Microsoft's [execution policy documentation](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1).
 
-`MachinePolicy` and `UserPolicy` take precedence over the session setting. If the effective governing policy requires `Restricted` or `AllSigned`, the launcher reports the block. The lab administrator must configure the governing policy or provide signed scripts where required.
+## Menu behavior and platform support
 
-Preparation also displays the platform and Tamper Protection status. If Tamper Protection is enabled, Defender changes stop at preflight. On an unmanaged disposable lab VM, use **Windows Security > Virus & threat protection > Manage settings > Tamper Protection > Off**, then run preparation again. For managed devices, use the approved management policy or troubleshooting window. PowerShell cannot configure Tamper Protection during normal operation; see [Microsoft's configuration guidance](https://learn.microsoft.com/defender-endpoint/tamper-protection-windows-configure).
+| Option | Windows 10/11 | Windows Server 2022/2025 |
+| --- | --- | --- |
+| **1 - Prepare** | Check elevation, execution policy, and Tamper Protection; open Windows Security and refresh status | Same checks; use management controls when the settings UI is unavailable |
+| **2 - Disable Defender real-time** | Disable and verify real-time protection | Same behavior when Defender is installed and active |
+| **3 - Uninstall Defender** | Returns `Unsupported`; no client removal method is implemented | Remove the `Windows-Defender` feature; reboot required |
+| **4 - Disable firewall** | Disable and verify Domain, Private, and Public profiles | Same behavior |
+| **5 - Restore** | Restore recorded local values | Restore values and reinstall a Defender feature removed through this tool |
 
-Choose **one** command for the intended checkpoint:
+These are implementation targets. Automated tests mock security changes; live acceptance on your Windows build, policies, and collector is still required. Third-party antivirus products are not disabled or uninstalled.
 
-```powershell
-# 1. Disable all supported controls on Windows 10/11 or Windows Server:
-#    Defender's platform-specific mode, all firewall profiles, and admin UAC prompts.
-.\scripts\Disable-All.ps1
+### Tamper Protection
 
-# 2. Disable firewall only: Domain, Private, and Public profiles.
-#    Windows 10/11 and Windows Server 2022/2025.
-.\scripts\Disable-Firewall.ps1
+Option **1** provides **[O] Open Windows Security**, **[R] Refresh status**, and **[0] Back**. On an unmanaged disposable VM, use **Windows Security > Virus & threat protection > Manage settings > Tamper Protection > Off**, then refresh. On a managed device, use its authorized management policy or Defender troubleshooting window.
 
-# 3. Defender only: real-time protection on Windows 10/11,
-#    or full antivirus feature removal on Windows Server 2022/2025.
-.\scripts\Disable-Antivirus.ps1
-```
+The console cannot force Tamper Protection off through ordinary PowerShell. Protected changes can be ignored even when a command appears to succeed. See [Microsoft's configuration guidance](https://learn.microsoft.com/en-us/defender-endpoint/tamper-protection-windows-configure). Option **4** is independent of Tamper Protection. Restore manually changed Tamper Protection through the UI or management policy after the exercise.
 
-**Windows 10/11 All and Antivirus use `RealtimeOnly`.** This can be reversed by Windows or management policy and does not mean the entire antivirus engine is persistently disabled. The script reports that limitation in its output. "All" refers to the supported controls listed above; it does not disable every Windows security feature or third-party antivirus.
+### Real-time disablement versus feature removal
 
-After All or Antivirus reports `RestartRequired`, restart the VM to complete feature removal:
+Option **2** changes real-time protection only. Windows or policy can re-enable it; it does not establish permanent full antivirus disablement, including on Windows 10/11 snapshots. Defender must be active and Tamper Protection must permit the change. Legacy [`DisableAntiSpyware` and `DisableAntivirus` settings](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/security-malware-windows-defender-disableantispyware) are removed or ignored in modern configurations.
 
-```powershell
-Restart-Computer
-```
+Option **3** uses `Uninstall-WindowsFeature -Name Windows-Defender` on Server, retains the component payload, and never restarts automatically. After `RestartRequired`, reboot and use **S** to inspect the feature and `WinDefend` service. A submitted removal or unavailable Defender provider does not prove removal completed. Microsoft documents [Server removal](https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-compatibility) and [installation and verification](https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-windows-server-configure).
 
-After signing back in, open PowerShell as Administrator, run `Prepare-Lab.cmd` again, and verify the selected profile in the prepared prompt:
+## Recovery
 
-```powershell
-.\scripts\Test-LabCheckpoint.ps1
-```
+Select **5** to restore every recorded setting. Original values are retained when you repeat or combine actions. A control already disabled before the drill remains disabled after restore.
 
-For Server removal or Firewall, create the exercise checkpoint after `ReadyForCheckpoint = True`. Antivirus removal requires a different boot, an uninstalled Defender feature, and no active `WinDefend` service. All and Firewall also verify every selected firewall profile's effective state. Firewall-only configuration does not normally require a restart.
+For a Server uninstall, complete the removal reboot first. Option **5** then installs `Windows-Defender`, requests a reboot, and keeps the baseline. After reboot, select **5** again to verify the feature/service and restore any recorded real-time preference. A failed installation may require a matching Windows component source or a policy correction. Firewall and earlier UAC settings are restored even when Defender recovery is incomplete.
 
-For Windows client All/Antivirus, successful verification returns `VerifiedRealtimeOnly` and `CurrentStateVerified = True`, while `ReadyForCheckpoint` and `PersistentAntivirusDisabled` remain `False`. This confirms the current controls, not persistent full antivirus disablement. A client snapshot does not change that limitation; recheck state after restoring or rebooting it.
+Restore includes baselines created by earlier repository scripts. It does not restore manually changed Tamper Protection, antivirus history, unrecorded settings, or attack side effects. Revert the pre-drill VM snapshot for complete system recovery.
 
-All three disable scripts accept `-WhatIf` for a preview and optional `-SnapshotReference pre-drill-001` to record your actual recovery snapshot label. Without that parameter, the label is `operator-managed-pre-drill-checkpoint`; no snapshot existence check is performed. Preview makes no changes and does not establish platform compatibility.
+State resides in `%ProgramData%\WindowsCyberDrill`, restricted to SYSTEM and local Administrators:
 
-## Platform support
+| File | Purpose |
+| --- | --- |
+| `console-active.json` | Original values, machine identity, and feature recovery phase |
+| `console-previous.json` | Previous atomic-save version for inspection; not automatically replayed |
+| `<run-id>.console-restored.json` | Archived baseline after verified recovery |
+| `<run-id>.legacy.*.json` | Earlier baselines archived after successful console recovery |
+| `journal.jsonl` | UTC configuration records and run IDs |
+| `operation.lock` | Prevent concurrent mutations |
 
-| Profile | Windows 10/11 | Windows Server 2022/2025 | Effect |
-| --- | --- | --- | --- |
-| `Disable-All.ps1` | Defender real-time off, all firewall profiles off, administrator UAC consent behavior 0 | Defender feature removal plus the same firewall/UAC controls | Platform-specific Defender mode plus Firewall and UAC |
-| `Disable-Firewall.ps1` | Supported interface | Supported interface | Disable Domain/Private/Public firewall profiles |
-| `Disable-Antivirus.ps1` | Defender real-time protection off | Defender feature removal | Client `RealtimeOnly`; Server removal verified after reboot |
-
-On Windows Server, the antivirus profiles use Microsoft's documented `Uninstall-WindowsFeature -Name Windows-Defender` interface. They keep the component payload and leave the restart to the operator. Microsoft documents [feature removal and the required restart](https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-compatibility).
-
-On current Windows 10/11, this toolkit does not implement full antivirus removal. Microsoft documents that legacy [`DisableAntiSpyware` and `DisableAntivirus` settings](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/security-malware-windows-defender-disableantispyware) were removed or are ignored in modern configurations. The client profile explicitly uses `DefenderRealtime`, with preflight checks and effective-state verification. It requires Defender to be active and Tamper Protection to permit the change.
-
-The UAC setting affects consent prompts for existing administrators. It does not disable UAC itself or make standard users administrators.
-
-"Supported interface" describes the implementation target. Automated tests use mocks; live VM, platform, policy, and collector acceptance testing is still required.
+Evidence remains after restore. Incomplete recovery retains the active baseline. Earlier profile commands cannot mutate settings while a console baseline is active; use **5** first.
 
 ## Telemetry
 
-Configure your collector and verify ingestion before applying a profile:
+Configure and enroll your collector before changing controls. The console preserves Event Log, audit policy, PowerShell logging, Sysmon, and forwarding configuration. Application events from provider `WindowsCyberDrill`, ID **1000**, record configuration activity.
+
+Defender removal also removes antivirus telemetry and can affect engine-dependent XDR capabilities. Verify the remaining functionality after reboot. Microsoft documents these [antivirus dependencies](https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-compatibility#how-microsoft-defender-antivirus-affects-defender-for-endpoint-functionality).
+
+For an optional ingestion marker using only the standalone file, load its functions without opening the menu, then emit the marker:
 
 ```powershell
-.\scripts\Test-LabTelemetry.ps1 -EmitMarker | ConvertTo-Json -Depth 6
+. .\Windows-Cyber-Drill.ps1 -NoRun
+Test-DrillTelemetry -EmitMarker | ConvertTo-Json -Depth 6
 ```
 
-Find the returned `MarkerId` in your collector. A successful local event write or checkpoint verification does not prove SIEM delivery.
-
-The scripts preserve Event Log, audit policy, PowerShell logging, Sysmon, and forwarding configuration. They do not explicitly remove an XDR agent. Full Defender Antivirus removal also removes its protection and antivirus telemetry, and affects Defender for Endpoint features that depend on the antivirus engine. Validate the remaining XDR capabilities in your exercise. Microsoft documents these [antivirus and endpoint capability dependencies](https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-compatibility#how-microsoft-defender-antivirus-affects-defender-for-endpoint-functionality).
+Use an elevated session where script execution is permitted. Find the returned `MarkerId` in your collector. Application event **1001** proves a local write, not remote ingestion or a detection alert. The repository does not enroll an agent or connect to a SIEM automatically.
 
 - [Telemetry setup and ingestion checks](docs/TELEMETRY.md)
 - [Winlogbeat configuration](examples/winlogbeat.example.yml)
@@ -114,50 +117,34 @@ The scripts preserve Event Log, audit policy, PowerShell logging, Sysmon, and fo
 - [Microsoft Sentinel hunting examples](detections/sentinel.kql)
 - [Microsoft Defender XDR hunting examples](detections/defender-xdr.kql)
 
-Collection examples require your collector address, enrollment, and credentials. The repository does not connect to a SIEM automatically.
+## Automation and earlier profiles
 
-## Recovery and state
-
-For **Server All or Antivirus**, revert the **pre-drill recovery snapshot** to restore the full VM baseline. `Configure-Lab.ps1 -Mode Restore` does not reinstall a removed antivirus feature and rejects persistent profiles explicitly. If a profile fails, the script attempts to restore any firewall/UAC changes already made; feature servicing still requires recovery through the pre-drill snapshot.
-
-For **Windows client All/Antivirus or Firewall on either platform**, restore the recorded configuration directly:
+The standalone file accepts explicit actions:
 
 ```powershell
-.\scripts\Configure-Lab.ps1 -Mode Restore
+.\Windows-Cyber-Drill.ps1 -Action Status
+.\Windows-Cyber-Drill.ps1 -Action Prepare
+.\Windows-Cyber-Drill.ps1 -Action DisableDefender -WhatIf
+.\Windows-Cyber-Drill.ps1 -Action DisableFirewall -WhatIf
+.\Windows-Cyber-Drill.ps1 -Action UninstallDefender -WhatIf
+.\Windows-Cyber-Drill.ps1 -Action Restore
 ```
 
-Restore returns the recorded selected values, including controls that were already disabled. Revert the VM snapshot after attack execution to recover changes outside this toolkit.
+`-WhatIf` previews mutation without establishing platform compatibility. Inspect statuses such as `Blocked`, `Unsupported`, `RestartRequired`, or `RestoreIncomplete`; invocation alone does not prove success.
 
-State resides in `%ProgramData%\WindowsCyberDrill`, accessible to SYSTEM and local Administrators:
-
-| File | Purpose |
-| --- | --- |
-| `snapshot-profile.json` | Server All/Antivirus baseline, machine identity, profile, and original boot identity |
-| `snapshot-profile-complete.json` | Successful profile-submission receipt checked before checkpoint verification |
-| `active.json` | Baseline for client All/Antivirus, Firewall, or advanced reversible controls |
-| `<run-id>.restored.json` | Archived baseline after a verified reversible Restore |
-| `journal.jsonl` | UTC timestamps, run IDs, and configuration outcomes |
-| `operation.lock` | Prevent concurrent mutations |
-
-Only one profile can be active. Revert the recovery snapshot or restore the reversible profile before selecting another profile. Evidence remains available for collection. Application event provider `WindowsCyberDrill` uses ID **1000** for configuration records and **1001** for markers.
-
-## Advanced reversible controls
-
-`Configure-Lab.ps1` retains its read-only default and explicit per-control interface:
-
-```powershell
-.\scripts\Configure-Lab.ps1 -Mode Audit | ConvertTo-Json -Depth 6
-```
-
-The `DefenderRealtime` control is used by Windows client All/Antivirus and is also available explicitly. Windows or central policy can reverse it. Server All/Antivirus use feature removal instead. Advanced Firewall selection defaults to Private, while the direct Firewall script always selects all three profiles.
+Earlier scripts remain available for existing workflows. Their UAC and checkpoint behavior is documented in [legacy profiles](docs/LEGACY-PROFILES.md). The new menu does not introduce UAC changes, but can restore UAC values saved by an earlier All profile.
 
 ## Development
 
+Edit `src/WindowsCyberDrill.psm1` and `src/LabConsole.ps1`, then regenerate the standalone file:
+
 ```powershell
+.\tools\Build-Standalone.ps1
+.\tools\Build-Standalone.ps1 -Check
 Install-Module Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force
 .\tests\Invoke-Tests.ps1
 ```
 
-Tests mock all security-changing commands and native feature servicing. They cover profile selection, platform rejection, baseline persistence, partial failures, rollback, reboot requirements, and checkpoint verification. Preparation tests use mocks and disposable repository copies; launcher checks only prepare those copies and never run a disable profile. CI runs the tests in Windows PowerShell 5.1.
+Commit the generated file with its sources. CI checks they match and runs Pester in Windows PowerShell 5.1. Tests mock security-changing commands, exercise rollback and reboot-aware recovery, and run read-only launcher checks in disposable copies. Passing tests do not substitute for live VM acceptance.
 
-See the [operator runbook](docs/RUNBOOK.md), [acceptance record](docs/ACCEPTANCE.md), [contribution guide](CONTRIBUTING.md), [security policy](SECURITY.md), and [MIT license](LICENSE).
+See the [runbook](docs/RUNBOOK.md), [acceptance record](docs/ACCEPTANCE.md), [contribution guide](CONTRIBUTING.md), [security policy](SECURITY.md), and [MIT license](LICENSE).

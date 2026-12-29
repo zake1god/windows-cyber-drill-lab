@@ -8,6 +8,7 @@ Copy this template into your private exercise evidence directory. Do not commit 
 | Windows edition, build, and PowerShell version | |
 | VM snapshot identifier and isolation method | |
 | Defender mode, version, and relevant policy | |
+| Tamper Protection preparation and manual/managed restoration result | |
 | Selected controls and firewall profiles | |
 | Baseline audit result | |
 | Pre-drill MarkerId and collector arrival time | |
@@ -18,6 +19,8 @@ Copy this template into your private exercise evidence directory. Do not commit 
 | SIEM analytic or XDR investigation outcome | |
 | Mid-exercise state and policy refresh observations | |
 | Reversible Restore or pre-drill snapshot recovery result and subsequent audit | |
+| Console option 5: Server reinstall, subsequent reboot, and service verification | |
+| Console option 5: combined actions restored to original values | |
 | Post-drill MarkerId and collector arrival time | |
 | Snapshot reversion or rebuild result | |
 | Limitations, missing data, and follow-up | |

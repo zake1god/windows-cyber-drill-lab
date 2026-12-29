@@ -2,74 +2,74 @@
 
 ## 1. Prepare the range
 
-Use a disposable VM on an isolated virtual network. Permit only the connectivity needed for management, time synchronization, and your collector. Keep hypervisor console access available when testing firewall changes. Create a snapshot and record its identifier.
+Use a disposable VM on an isolated virtual network. Permit the connectivity needed for management, time synchronization, and collection. Keep hypervisor console access and create a pre-drill recovery snapshot.
 
-Before invoking a profile, run the [Quick start preparation launcher](../README.md#quick-start): `.\scripts\Prepare-Lab.cmd` from the repository root, or `.\Prepare-Lab.cmd` from its `scripts` folder. It opens a child PowerShell session, runs `Prepare-Lab.ps1`, and unblocks the reviewed scripts and module. Continue in the prepared prompt at the repository root. Run the launcher again after opening a new terminal or rebooting.
+Install and enroll your forwarder or XDR sensor through its supported process. Configure audit and script logging for the intended detection. A prevention-disabled exercise produces different events from an exercise that tests blocking.
 
-Install and enroll your chosen event forwarder or XDR sensor using its supported deployment process. Configure logging through your existing lab policy. Confirm that audit and script logging match the detection you intend to test.
-
-Keep two exercises distinct: protection enabled to evaluate prevention and blocking telemetry, and selected controls disabled to evaluate downstream behavior. Turning off prevention can remove the prevention events you would otherwise expect.
+Open 64-bit Windows PowerShell 5.1 as Administrator in the extracted repository root and run `.\Windows-Cyber-Drill.cmd`. The [Quick start](../README.md#quick-start) explains execution-policy precedence and direct `.ps1` use.
 
 ## 2. Establish the baseline
 
-Run Audit and Test-LabTelemetry, then generate a marker. Record its GUID and confirm its arrival in the collector. Record the relevant firewall network category, Defender mode, and policy assignments. An error in Audit means unknown state, not a disabled control.
+Select **S** and record Defender real-time state, Tamper Protection, Server feature/service state where applicable, and effective firewall profiles. Unknown or unavailable state is not a disabled control.
 
-`Get-NetConnectionProfile` displays active network categories. A Private-only scenario has no firewall effect on an interface currently using the Public or Domain profile.
+Complete the [telemetry marker check](TELEMETRY.md#prove-delivery). Confirm collector arrival before changing controls. Record the VM snapshot identifier and relevant policy assignments privately.
 
-## 3. Apply one planned scenario
+## 3. Prepare and select controls
 
-Choose one direct script: `Disable-All.ps1`, `Disable-Firewall.ps1`, or `Disable-Antivirus.ps1`. Each accepts `-WhatIf` and an optional recovery `-SnapshotReference`. Preserve the returned RunId and the journal. The direct Firewall profile always selects Domain, Private, and Public. All adds the UAC administrator consent setting and the platform-specific Defender mode.
+Select **1** to inspect prerequisites. **O** opens Windows Security. On an unmanaged disposable VM, use Virus & threat protection > Manage settings > Tamper Protection. For managed devices, use the authorized policy or troubleshooting window. **R** refreshes; **0** returns to the main menu. The console does not override protected settings.
 
-On Windows Server 2022/2025, All and Antivirus use feature removal. On Windows 10/11, they use `DefenderRealtime`, which verifies a real-time-only change and does not establish persistent full antivirus disablement. Tamper Protection causes preflight to stop before any selected setting changes. Preparation displays the prerequisite and its supported configuration route; it does not override protected settings.
+| Option | Action | Verification |
+| --- | --- | --- |
+| **2** | Disable Defender real-time protection | Preference and effective real-time state must match |
+| **3** | Remove the Server Defender feature | Reboot, then check the feature is absent and WinDefend is inactive |
+| **4** | Disable Domain, Private, and Public firewall profiles | All selected effective values must match; Tamper Protection is independent |
 
-For feature removal, restart the VM when `RestartRequired` is returned. Run `Test-LabCheckpoint.ps1` after reboot. It requires a completed profile receipt, a changed boot identity, an absent Defender feature, and an inactive or absent `WinDefend` service. It also checks the selected firewall and UAC state. Create the exercise checkpoint only after verification succeeds. Keep the pre-drill recovery snapshot separately.
+Options **2** and **4** can be used successively under one original baseline. Repeating an action does not overwrite original values. A failed reversible action attempts to roll back its own changes and retains recovery information.
 
-For client All/Antivirus, verification reports `VerifiedRealtimeOnly` with `CurrentStateVerified = True`. It deliberately leaves `ReadyForCheckpoint = False` because persistent full antivirus disablement is not established. Check state again after any reboot, checkpoint restore, or policy refresh.
+Option **2** does not establish persistent full antivirus disablement. Recheck state after reboot, policy refresh, or snapshot restore. Option **3** is unavailable on Windows client. Neither action changes third-party antivirus products.
 
-The UAC scenario changes the administrator consent policy described in [Microsoft's UAC configuration reference](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/settings-and-configuration). The script verifies the registry setting; interactive elevation behavior still needs a VM acceptance check.
+After Server removal reports `RestartRequired`, restart the VM yourself. Use **S** to inspect the feature and service after reboot. A removal request or unavailable provider is not successful-removal evidence. Create the exercise checkpoint after observing the intended state and retain the pre-drill snapshot separately. The console does not call hypervisor APIs or certify checkpoint readiness.
 
 ## 4. Observe and correlate
 
-Record UTC start/end times, hostname, RunId, MarkerId, native events, and analyst observations. Confirm both event arrival and the intended rule or investigation outcome. A custom marker establishes pipeline delivery only. A log record is not proof that an analytic fired or that an attack succeeded.
+Record UTC start/end times, hostname, RunId, MarkerId, native events, and analyst observations. Confirm event arrival and the intended analytic result. A marker establishes pipeline delivery only.
 
-Audit periodically. Central policy or subsequent servicing can change settings during the exercise. The toolkit verifies the observed state and does not continually reapply weakened settings. With full antivirus removal, Defender Antivirus detections are no longer available; validate the remaining collection and XDR capabilities independently.
+Use **S** periodically. Central policy or servicing can change controls during the exercise; the tool does not continually reapply weakened settings. Full antivirus removal eliminates subsequent Defender Antivirus detections and can affect dependent XDR capabilities. Verify the remaining collection path independently.
 
 ## 5. Restore and close
 
-For Server All or Antivirus, revert the pre-drill VM snapshot to recover the complete system baseline. The reversible Restore command rejects these feature-removal profiles because it does not reinstall the antivirus feature.
+Select **5**. Recovery attempts all recorded reversible controls even if one fails. The active baseline remains until applicable recovery checks pass.
 
-For client All/Antivirus, Firewall, or an advanced reversible configuration, run `Configure-Lab.ps1 -Mode Restore` from an elevated Windows PowerShell session. Restore attempts every recorded control even if one fails. Its baseline stays active until all selected settings match their recorded state.
+For Server Defender removal, complete the removal reboot first. Option **5** reinstalls the feature and reports another required reboot. After reboot, select **5** again to verify installation/service health and restore any recorded real-time preference. No reboot is automatic. A matching component source or policy correction may be needed if installation fails.
 
-Run Audit and generate another marker. Save a sanitized acceptance record. Revert the VM snapshot after attack execution and before returning the machine to shared use.
+Restore manually changed Tamper Protection through Windows Security or management policy. Run **S**, emit another marker, and verify collector arrival. Recovery returns recorded values, including originally disabled settings. Revert the pre-drill snapshot after attack execution to recover unrelated changes and before returning the VM to shared use.
 
 ## Recovery cases
 
 | Situation | Response |
 | --- | --- |
-| `running scripts is disabled on this system` | Run `Prepare-Lab.cmd`; the blocked `.ps1` preparation file cannot bootstrap itself |
-| Downloaded script or module is reported as unsigned | Review the repository and run `Prepare-Lab.cmd` to unblock its PowerShell files |
-| Session policy is overridden by `MachinePolicy` or `UserPolicy` | Inspect `Get-ExecutionPolicy -List`; have the lab administrator configure the governing policy or supply signed scripts |
-| `scripts\scripts` or a script path cannot be found | The launcher leaves the prepared prompt at the repository root; use the profile paths printed there |
-| Preparation succeeded but a different terminal still blocks scripts | Use the launcher's prepared prompt or run the launcher in the other terminal |
-| Tamper Protection or managed policy blocks Apply | Resolve the approved lab policy or troubleshooting window; retry after confirming the intended state |
-| Persistent profile fails after a partial change | Firewall/UAC rollback is attempted; revert the pre-drill VM snapshot to recover feature servicing |
-| Reversible Apply fails after a partial change | Inspect the error, run Restore, and verify every control; automatic rollback is best effort |
-| Process killed during feature removal | Revert the pre-drill VM snapshot; an incomplete run cannot pass checkpoint verification |
-| Process killed during a reversible drill | Run Restore from the VM console; no watchdog or scheduled restore is installed |
-| Client profile reports `RealtimeOnly` | This is the supported client mode; it does not certify full or persistent antivirus disablement |
-| Checkpoint verification requests a reboot | Restart the VM to complete server feature removal, then verify again |
-| Another operation holds the lock | Wait for it to finish; do not start concurrent runs |
-| Active baseline already exists | Restore a reversible baseline or revert the recovery snapshot for a persistent profile |
-| Restore cannot match effective policy | Resolve the policy conflict and retry Restore, or revert the VM snapshot |
-| Baseline missing, malformed, or from another machine | Recover the correct baseline through your lab backup process or revert the VM snapshot |
-| Application events missing but local journal exists | Check source registration, agent collection filters, channel access, transport, and collector indexing |
-| Marker is local but absent from the SIEM | Treat ingestion as unverified; troubleshoot the collector path before continuing |
+| `running scripts is disabled on this system` | Run `Windows-Cyber-Drill.cmd`; a blocked `.ps1` cannot bootstrap itself |
+| Downloaded standalone file is blocked | Review it and use the adjacent `.cmd` launcher |
+| Governing policy is `Restricted` or `AllSigned` | Inspect `Get-ExecutionPolicy -List`; configure the approved policy or use a signed distribution |
+| Not running as Administrator | Reopen the launcher with Run as administrator |
+| Tamper Protection blocks Defender | Use option 1 and the supported UI or management workflow, then refresh |
+| Windows Security is unavailable on Server Core | Use authorized management controls for that device |
+| Client uninstall returns `Unsupported` | Full client removal is unavailable; real-time-only behavior is documented separately |
+| A reversible action fails | Inspect the error and select 5; rollback is best effort |
+| Removal or reinstall is pending | Restart, reopen the console, and select 5 when recovering |
+| Feature installation fails | Preserve the baseline; inspect servicing, policy, and component-source availability before retrying |
+| Process is interrupted | Reopen the console and select 5; no scheduled restore or watchdog is installed |
+| Restore is incomplete | Correct the reported policy/service issue, retry 5, or revert the pre-drill snapshot |
+| Baseline is missing, malformed, or for another machine | Recover the correct baseline from backup or revert the VM snapshot |
+| Earlier scripts report a console-owned baseline | Use option 5 before returning to the earlier workflow |
+| Another operation holds the lock | Wait for it to finish |
+| Marker is local but missing from SIEM | Treat ingestion as unverified and troubleshoot collection |
 
 ## Implementation limits
 
-- Local administrators can alter both state and code. Machine binding and directory ACLs prevent common mistakes; they are not protection against a malicious administrator.
-- The baseline restores local preferences and checks effective values. It cannot override domain or device-management authority.
-- Snapshot references are operator-supplied labels. No hypervisor API is called.
-- Restoring an already weakened baseline leaves it weakened.
-- Event-source registration, the state directory, and evidence remain after Restore.
-- No live exploitation, vulnerable software installation, credential changes, remote execution, or vulnerability scan is included.
+- Baselines are machine-bound and stored with restricted directory ACLs. Local administrators can still alter code or state.
+- Documented local interfaces cannot override domain or device-management authority.
+- Restore covers recorded preferences and feature installation, not antivirus history or arbitrary system changes.
+- Event-source registration, archives, and evidence remain after restore.
+- Earlier profile migration includes saved firewall, real-time, and UAC values. See [legacy profiles](LEGACY-PROFILES.md).
+- No exploitation, credential changes, remote execution, or vulnerability scan is included.

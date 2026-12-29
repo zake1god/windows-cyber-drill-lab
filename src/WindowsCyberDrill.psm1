@@ -261,6 +261,9 @@ function Invoke-DrillConfiguration {
     try {
         $lock = [IO.File]::Open((Join-Path $directory 'operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
         $activePath = Join-Path $directory 'active.json'
+        if (Test-Path -LiteralPath (Join-Path $directory 'console-active.json')) {
+            throw 'The menu console has an active baseline. Use option 5 in Windows-Cyber-Drill.ps1 to restore it.'
+        }
         if (Test-Path -LiteralPath (Join-Path $directory 'snapshot-profile.json')) {
             throw 'A persistent snapshot profile exists. Recover it by reverting the pre-drill VM snapshot before starting another drill.'
         }
@@ -452,6 +455,9 @@ function Invoke-DrillDisableProfile {
     try {
         $lock = [IO.File]::Open((Join-Path $directory 'operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
         $baselinePath = Join-Path $directory 'snapshot-profile.json'
+        if (Test-Path -LiteralPath (Join-Path $directory 'console-active.json')) {
+            throw 'The menu console has an active baseline. Use its restore option before starting a separate profile.'
+        }
         if ((Test-Path -LiteralPath $baselinePath) -or (Test-Path -LiteralPath (Join-Path $directory 'active.json'))) {
             throw 'An active drill already exists. Restore its baseline or revert its pre-drill VM snapshot before selecting another profile.'
         }

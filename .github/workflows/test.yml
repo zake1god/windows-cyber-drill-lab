@@ -20,3 +20,6 @@ jobs:
       - name: Run mocked tests in Windows PowerShell 5.1
         shell: powershell
         run: ./tests/Invoke-Tests.ps1
+      - name: Verify standalone build
+        shell: powershell
+        run: ./tools/Build-Standalone.ps1 -Check

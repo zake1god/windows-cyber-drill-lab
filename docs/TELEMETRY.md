@@ -18,7 +18,7 @@ Microsoft documents Defender [5001 and 5007](https://learn.microsoft.com/en-us/d
 
 The toolkit inspects channels and emits markers. It does not enable audit policies, install Sysmon, enroll agents, create WEF subscriptions, or modify collection services. Configure these through the lab's normal management process. This keeps telemetry settings available throughout Apply and Restore.
 
-On Windows Server, All and Antivirus remove the Defender Antivirus feature. Its subsequent antivirus detections and associated protection are therefore unavailable. An XDR agent is not explicitly uninstalled, but engine-dependent capabilities can be lost. Recheck agent health, events, and collector delivery after reboot. Microsoft's [compatibility guidance](https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-compatibility#how-microsoft-defender-antivirus-affects-defender-for-endpoint-functionality) describes antivirus dependencies. Windows client All/Antivirus use real-time-only changes and produce different telemetry from full feature removal.
+Console option 3 and earlier Server All/Antivirus profiles remove the Defender Antivirus feature. Its subsequent antivirus detections and associated protection are therefore unavailable. An XDR agent is not explicitly uninstalled, but engine-dependent capabilities can be lost. Recheck agent health, events, and collector delivery after reboot. Microsoft's [compatibility guidance](https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-compatibility#how-microsoft-defender-antivirus-affects-defender-for-endpoint-functionality) describes antivirus dependencies. Console option 2 and earlier client All/Antivirus use real-time-only changes and produce different telemetry from full feature removal.
 
 ## Winlogbeat
 
@@ -51,7 +51,9 @@ Custom Application markers are not automatically forwarded by every XDR product.
 
 ## Prove delivery
 
-1. Run `Test-LabTelemetry.ps1 -EmitMarker` and retain the returned MarkerId.
+Use an elevated session with script execution permitted. With the standalone file, dot-source `. .\Windows-Cyber-Drill.ps1 -NoRun`, then run `Test-DrillTelemetry -EmitMarker`. The earlier wrapper `.\scripts\Test-LabTelemetry.ps1 -EmitMarker` remains available through its prepared session.
+
+1. Run the marker command and retain the returned MarkerId.
 2. Confirm Application event 1001 from provider WindowsCyberDrill on the VM.
 3. Search your collector for that exact MarkerId and hostname within the expected ingestion window.
 4. Record the arrival timestamp, dataset/table, and latency.
