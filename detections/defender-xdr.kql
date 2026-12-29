@@ -1,0 +1,19 @@
+// Run each query separately. Restrict the time range and device to your lab.
+// Process records show script launches; they need not contain internal cmdlets.
+DeviceProcessEvents
+| where Timestamp > ago(24h)
+| where FileName in~ ("powershell.exe", "pwsh.exe")
+| where ProcessCommandLine contains "Configure-Lab.ps1"
+    or ProcessCommandLine contains "Set-MpPreference"
+    or ProcessCommandLine contains "Set-NetFirewallProfile"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, ReportId
+| order by Timestamp desc
+
+// UAC policy changes, subject to endpoint sensor coverage.
+DeviceRegistryEvents
+| where Timestamp > ago(24h)
+| where RegistryKey endswith @"\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
+| where RegistryValueName == "ConsentPromptBehaviorAdmin"
+| project Timestamp, DeviceName, ActionType, RegistryValueData,
+    PreviousRegistryValueData, InitiatingProcessFileName, ReportId
+| order by Timestamp desc

@@ -1,0 +1,22 @@
+// Run each query separately. Adapt the table to your connector's schema.
+// WindowsCyberDrill records and markers in the WindowsEvent table.
+WindowsEvent
+| where TimeGenerated > ago(24h)
+| where Provider == "WindowsCyberDrill" and EventID in (1000, 1001)
+| project TimeGenerated, Computer, EventID, EventData, RawEventData
+| order by TimeGenerated desc
+
+// Native Defender configuration activity. Correlate by host and exercise time.
+WindowsEvent
+| where TimeGenerated > ago(24h)
+| where Provider == "Microsoft-Windows-Windows Defender" and EventID in (5001, 5007)
+| project TimeGenerated, Computer, EventID, EventData, RawEventData
+| order by TimeGenerated desc
+
+// Exact marker lookup. Replace the example with the returned MarkerId.
+let marker = "REPLACE_WITH_MARKER_ID";
+WindowsEvent
+| where TimeGenerated > ago(24h)
+| where Provider == "WindowsCyberDrill" and EventID == 1001
+| where tostring(EventData) contains marker or RawEventData contains marker
+| project TimeGenerated, Computer, EventData, RawEventData

@@ -1,0 +1,15 @@
+# Local runtime evidence and secrets
+artifacts/
+.local/
+*.evtx
+*.etl
+*.jsonl
+*.tmp
+*.zip
+*.pfx
+*.pem
+*.key
+.env
+*.local.yml
+TestResults.xml
+coverage.xml

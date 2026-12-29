@@ -1,0 +1,22 @@
+# Adapt a local copy and configure the installed service to use it.
+# Store both values below in the Winlogbeat keystore. Do not commit credentials.
+tags: [windows-cyber-drill-lab]
+winlogbeat.event_logs:
+  - name: Application
+  - name: Security
+  - name: System
+  - name: Microsoft-Windows-PowerShell/Operational
+  - name: Microsoft-Windows-Windows Defender/Operational
+    ignore_missing_channel: true
+  - name: Microsoft-Windows-Windows Firewall With Advanced Security/Firewall
+    ignore_missing_channel: true
+  - name: Microsoft-Windows-Sysmon/Operational
+    ignore_missing_channel: true
+
+output.elasticsearch:
+  hosts: ['${ELASTICSEARCH_HOST}']
+  api_key: '${ELASTICSEARCH_API_KEY}'
+  ssl.verification_mode: full
+
+logging.level: info
+logging.to_files: true
