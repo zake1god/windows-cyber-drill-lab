@@ -11,12 +11,48 @@ Keep a separate pre-drill recovery snapshot and hypervisor console access. These
 
 ## Quick start
 
-Open **64-bit Windows PowerShell 5.1 as Administrator** inside the lab VM. Clone the repository, or run `git pull` in an existing checkout:
+Open **64-bit Windows PowerShell 5.1 as Administrator** inside the lab VM. If you already downloaded and extracted the GitHub ZIP, use that extracted repository; cloning again is unnecessary. Otherwise, clone it, or run `git pull` in an existing Git checkout:
 
 ```powershell
 git clone https://github.com/zake1god/windows-cyber-drill-lab.git
 Set-Location windows-cyber-drill-lab
 ```
+
+**Prepare script execution before running any `.ps1` file.** This resolves `running scripts is disabled on this system` for an unmanaged default execution policy. Paste the following commands directly into the PowerShell prompt. A blocked script cannot configure its own execution policy because PowerShell refuses to load it.
+
+Review the downloaded code first, then run this from the repository root or its `scripts` folder:
+
+```powershell
+# Normalize the location if the prompt is already inside the scripts folder.
+if ((Test-Path -LiteralPath '.\Disable-All.ps1') -and
+    (Test-Path -LiteralPath '..\src\WindowsCyberDrill.psm1')) {
+    Set-Location ..
+}
+if (-not ((Test-Path -LiteralPath '.\scripts\Disable-All.ps1') -and
+          (Test-Path -LiteralPath '.\src\WindowsCyberDrill.psm1'))) {
+    throw 'Open the extracted repository folder containing README.md, scripts, and src.'
+}
+
+# Allow local scripts in this PowerShell session.
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force -ErrorAction Stop
+
+# Remove the download mark from the reviewed scripts and their imported module.
+Get-ChildItem -LiteralPath '.\scripts', '.\src' -Recurse -File -ErrorAction Stop |
+    Where-Object { $_.Extension -in '.ps1', '.psm1', '.psd1' } |
+    ForEach-Object { Unblock-File -LiteralPath $_.FullName -ErrorAction Stop }
+
+Get-ExecutionPolicy
+```
+
+The expected effective policy is `RemoteSigned`. `Process` scope lasts for this PowerShell session and its child processes. Repeat this preparation in a new PowerShell window, including after a reboot. Unblocking also covers the imported `.psm1` module, which may carry the download mark from the ZIP. See Microsoft's [execution policy documentation](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1).
+
+If preparation reports a policy override or scripts are still blocked, inspect:
+
+```powershell
+Get-ExecutionPolicy -List
+```
+
+`MachinePolicy` and `UserPolicy` take precedence over the session setting. If either enforces `Restricted` or `AllSigned`, the lab administrator must permit script execution through the governing policy or provide signed scripts where required. `-Force` does not override Group Policy.
 
 Choose **one** command for the intended checkpoint:
 
@@ -42,7 +78,7 @@ After All or Antivirus reports `RestartRequired`, restart the VM to complete fea
 Restart-Computer
 ```
 
-After signing back in, open an elevated PowerShell session in the repository and verify the selected profile:
+After signing back in, open an elevated PowerShell session in the repository, repeat the script-execution preparation above, and verify the selected profile:
 
 ```powershell
 .\scripts\Test-LabCheckpoint.ps1

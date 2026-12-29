@@ -4,6 +4,8 @@
 
 Use a disposable VM on an isolated virtual network. Permit only the connectivity needed for management, time synchronization, and your collector. Keep hypervisor console access available when testing firewall changes. Create a snapshot and record its identifier.
 
+Before invoking a script, complete the [Quick start execution-policy preparation](../README.md#quick-start). It sets `RemoteSigned` for the current process and unblocks the reviewed repository scripts and module. Repeat the session preparation after opening a new PowerShell window or rebooting. The commands handle a prompt already inside the `scripts` directory.
+
 Install and enroll your chosen event forwarder or XDR sensor using its supported deployment process. Configure logging through your existing lab policy. Confirm that audit and script logging match the detection you intend to test.
 
 Keep two exercises distinct: protection enabled to evaluate prevention and blocking telemetry, and selected controls disabled to evaluate downstream behavior. Turning off prevention can remove the prevention events you would otherwise expect.
@@ -42,6 +44,10 @@ Run Audit and generate another marker. Save a sanitized acceptance record. Rever
 
 | Situation | Response |
 | --- | --- |
+| `running scripts is disabled on this system` | Paste the Quick start preparation commands into the PowerShell prompt before invoking any script |
+| Downloaded script or module is reported as unsigned | Review and unblock the repository `.ps1` and `.psm1` files using the scoped Quick start commands |
+| Session policy is overridden by `MachinePolicy` or `UserPolicy` | Inspect `Get-ExecutionPolicy -List`; have the lab administrator configure the governing policy or supply signed scripts |
+| `scripts\scripts` or a script path cannot be found | Use the repository root; Quick start automatically moves up when started inside its `scripts` folder |
 | Tamper Protection or managed policy blocks Apply | Resolve the approved lab policy or troubleshooting window; retry after confirming the intended state |
 | Persistent profile fails after a partial change | Firewall/UAC rollback is attempted; revert the pre-drill VM snapshot to recover feature servicing |
 | Reversible Apply fails after a partial change | Inspect the error, run Restore, and verify every control; automatic rollback is best effort |
